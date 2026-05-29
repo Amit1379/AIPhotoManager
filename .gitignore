@@ -42,6 +42,17 @@ desktop.ini
 *.swp
 *.swo
 
+# ── Build artefacts ───────────────────────────────────────────
+build/*.exe
+build/*.bak
+
+# ── IDE / tool session data ───────────────────────────────────
+.claude/
+
+# ── Temporary test folders ────────────────────────────────────
+dummy_dst/
+dummy_src/
+
 # ── Misc project files not for public repo ───────────────────
 Note.txt
 profile_results.txt
