@@ -1,0 +1,42 @@
+# AI Vault Core — exact pinned versions for Python 3.14 on Windows x64
+# Install on a fresh machine:
+#   python -m venv venv
+#   venv\Scripts\pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
+
+# torch+cpu wheels are not on PyPI — fetched from the PyTorch index below
+--extra-index-url https://download.pytorch.org/whl/cpu
+
+streamlit==1.58.0
+altair==6.1.0
+numpy==2.4.6
+pandas==3.0.3
+Pillow==12.2.0
+opencv-python==4.13.0.92
+scikit-learn==1.8.0
+SQLAlchemy==2.0.50
+torch==2.12.0+cpu
+transformers==5.5.0
+facenet-pytorch==2.5.3
+torchvision==0.27.0+cpu
+pydeck==0.9.1
+ImageHash==4.3.2
+ExifRead==3.5.1
+watchdog==6.0.0
+reverse_geocoder==1.5.1
+protobuf==7.35.0
+regex==2026.5.9
+rpds-py==2026.5.1
+referencing==0.37.0
+jsonschema==4.26.0
+greenlet==3.5.1
+grpcio==1.80.0
+h5py==3.16.0
+lz4==4.4.5
+ml-dtypes==0.5.4
+optree==0.19.1
+pyarrow==24.0.0
+PyWavelets==1.9.0
+PyYAML==6.0.3
+wrapt==2.2.1
+charset-normalizer==3.4.7
+typing_extensions==4.15.0

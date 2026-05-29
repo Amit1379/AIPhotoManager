@@ -1,0 +1,117 @@
+name: Build & Release
+
+# Triggers on a version tag: git tag v1.0.0 && git push --tags
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:   # allow manual trigger from GitHub UI
+
+jobs:
+  build-windows:
+    name: Build Windows Installer
+    runs-on: windows-latest
+
+    steps:
+      # ── 1. Checkout ──────────────────────────────────────────
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # ── 2. Python ────────────────────────────────────────────
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      # ── 3. Install Inno Setup ────────────────────────────────
+      - name: Install Inno Setup 6
+        run: choco install innosetup --yes --no-progress
+        shell: pwsh
+
+      # ── 4. Install Python dependencies ───────────────────────
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
+          pip install pyinstaller pillow
+        shell: pwsh
+
+      # ── 5. Generate assets ───────────────────────────────────
+      - name: Generate placeholder assets
+        run: python build/make_icon.py
+        shell: pwsh
+
+      # ── 6. PyInstaller ───────────────────────────────────────
+      - name: Compile launcher.exe
+        run: |
+          $proj = (Get-Location).Path
+          pyinstaller `
+            --name launcher --onedir --windowed `
+            --icon "$proj\assets\icon.ico" `
+            --add-data "$proj\requirements.txt;." `
+            --add-data "$proj\app.py;." `
+            --add-data "$proj\scanner.py;." `
+            --add-data "$proj\extractors.py;." `
+            --add-data "$proj\semantic.py;." `
+            --add-data "$proj\database.py;." `
+            --add-data "$proj\config.py;." `
+            --add-data "$proj\app_logger.py;." `
+            --add-data "$proj\backfill.py;." `
+            --add-data "$proj\watcher.py;." `
+            --distpath "$proj\dist" `
+            --workpath "$proj\build\pyinstaller_work" `
+            --specpath "$proj\build" `
+            --clean "$proj\launcher.py"
+        shell: pwsh
+
+      # ── 7. Inno Setup ────────────────────────────────────────
+      - name: Build installer
+        run: |
+          $proj = (Get-Location).Path
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" `
+            /DPROJECTDIR="$proj" `
+            "$proj\build\setup.iss"
+        shell: pwsh
+
+      # ── 8. Rename with version tag ───────────────────────────
+      - name: Rename installer with version
+        run: |
+          $tag = "${{ github.ref_name }}"
+          Move-Item build\AiVaultCore_Setup.exe "build\AiVaultCore_Setup_$tag.exe"
+        shell: pwsh
+
+      # ── 9. Upload artefact (available even on non-release runs) ─
+      - name: Upload installer artefact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AiVaultCore-Windows-Installer
+          path: build/AiVaultCore_Setup_*.exe
+          retention-days: 30
+
+      # ── 10. Create GitHub Release ────────────────────────────
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/AiVaultCore_Setup_*.exe
+          generate_release_notes: true
+          body: |
+            ## AI Vault Core ${{ github.ref_name }}
+
+            ### 📥 Download
+            Click **AiVaultCore_Setup_${{ github.ref_name }}.exe** below to install on Windows.
+
+            ### ⚡ First-run note
+            On first launch the app downloads ML model weights (~1.5 GB).
+            This happens once only — subsequent launches are fast.
+
+            **Requires Python 3.10+** — download from [python.org](https://python.org/downloads)
+            if not already installed (tick "Add to PATH").
+
+            ### 🐧 macOS / Linux
+            Clone the repo and run `build/install_macos.sh` or `build/install_linux.sh`.
+
+            ### 📋 Full changelog
+            See [CHANGELOG.md](CHANGELOG.md) or the auto-generated notes below.
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

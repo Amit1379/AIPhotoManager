@@ -1,0 +1,50 @@
+# ── Python ────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+
+# ── Virtual environments ──────────────────────────────────────
+venv/
+.venv/
+env/
+
+# ── PyInstaller build artefacts ───────────────────────────────
+dist/
+build/pyinstaller_work/
+build/launcher.spec
+*.spec
+
+# ── Runtime data (user-specific, never commit) ────────────────
+library.db
+library.db-wal
+library.db-shm
+thumbnails/
+.cache/
+aivault.log
+aivault.log.*
+pip_install.log
+streamlit_log.log
+streamlit.log
+
+# ── Streamlit cache ───────────────────────────────────────────
+.streamlit/secrets.toml
+
+# ── OS noise ──────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ── Editor / IDE ─────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# ── Misc project files not for public repo ───────────────────
+Note.txt
+profile_results.txt
+profile_test.py
+indent_app.py
+README_INSTALL.txt

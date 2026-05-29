@@ -1,0 +1,241 @@
+# AI Vault Core 🖼️
+
+**AI-powered photo library organiser** — sort, search, and manage thousands of photos and videos with face recognition, semantic search, duplicate detection, GPS mapping, and smart albums. Runs entirely on your local machine; no cloud, no subscriptions.
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue)](https://python.org)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)](#installation)
+[![Release](https://img.shields.io/github/v/release/amit1379singh/ai-vault-core?include_prereleases)](https://github.com/amit1379singh/ai-vault-core/releases/latest)
+
+---
+
+## ✨ Features
+
+| Feature | Description |
+|---------|-------------|
+| 📅 **Date sorting** | Organise by year/month from EXIF or filename |
+| 🔍 **Semantic search** | Find photos by description ("sunset on beach") via CLIP |
+| 👤 **Face recognition** | Auto-detect and cluster people using FaceNet |
+| 📍 **GPS map** | Interactive map of all geotagged photos |
+| 🔁 **Duplicate detection** | pHash-based perceptual duplicate finder with side-by-side review |
+| 🏷️ **Bulk tagging** | Tag hundreds of photos at once |
+| 📂 **Smart albums** | Auto-generated albums by event, person, or custom rules |
+| 👀 **Folder watcher** | Auto-import new photos as they arrive |
+| 🩺 **Library health** | Find missing files, orphaned records, broken thumbnails |
+| 🎬 **Video support** | Thumbnails, date, and face extraction from video files |
+| 🗺️ **XMP sidecars** | Adobe-compatible metadata written alongside originals |
+
+> All AI runs **100% locally** — CLIP, FaceNet, and face clustering never send data anywhere.
+
+---
+
+## 🚀 Quick Start (Windows — recommended)
+
+1. **Download** `AiVaultCore_Setup.exe` from the [latest release](https://github.com/amit1379singh/ai-vault-core/releases/latest)
+2. **Run** the installer — no admin rights required
+3. **Launch** from the Start Menu or Desktop shortcut
+4. On **first launch** the app downloads ML models (~1.5 GB) — this takes a few minutes once, then never again
+5. Your browser opens automatically at `http://localhost:8501`
+
+> **Requires Python 3.10+** installed on your machine.  
+> Download from [python.org](https://python.org/downloads) if not already installed.
+
+---
+
+## 💻 Installation
+
+### Windows (installer)
+Download `AiVaultCore_Setup.exe` from [Releases](https://github.com/amit1379singh/ai-vault-core/releases/latest) and run it.
+
+### macOS
+```bash
+git clone https://github.com/amit1379singh/ai-vault-core.git
+cd ai-vault-core
+chmod +x build/install_macos.sh
+./build/install_macos.sh
+```
+Opens as `/Applications/AIVaultCore.app`.
+
+### Linux
+```bash
+git clone https://github.com/amit1379singh/ai-vault-core.git
+cd ai-vault-core
+chmod +x build/install_linux.sh
+./build/install_linux.sh
+```
+Adds to your app launcher as **AI Vault Core**. Also available on PATH as `aivaultcore`.
+
+### Developer / manual setup
+```bash
+git clone https://github.com/amit1379singh/ai-vault-core.git
+cd ai-vault-core
+python -m venv venv
+
+# Windows
+venv\Scripts\pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
+venv\Scripts\streamlit run app.py
+
+# macOS / Linux
+venv/bin/pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
+venv/bin/streamlit run app.py
+```
+
+---
+
+## 🖥️ System Requirements
+
+| | Minimum | Recommended |
+|---|---|---|
+| OS | Windows 10, macOS 11, Ubuntu 20.04 | Windows 11, macOS 13, Ubuntu 22.04 |
+| Python | 3.10 | 3.12 – 3.14 |
+| RAM | 4 GB | 8 GB+ |
+| Disk | 3 GB free (models + deps) | 10 GB+ |
+| CPU | Any x64 | Modern multi-core |
+| GPU | Not required | CUDA GPU speeds face/CLIP inference |
+
+---
+
+## 📖 User Guide
+
+### Importing photos
+1. Open the **Import & Sort** tab
+2. Enter the folder path containing your photos/videos
+3. Click **Scan & Import** — progress is shown in real time
+4. Photos are indexed into the library (originals are never moved unless you choose to sort them)
+
+### Sorting into folders
+- In **Import & Sort**, pick a **destination root folder**
+- Choose sort structure: `Year/Month`, `Year`, or flat
+- Click **Sort Selected** — files are copied (not moved) by default
+
+### Searching
+- Use the **search bar** at the top of the Photos tab
+- Supports natural language: *"birthday party"*, *"dog in garden"*, *"sunset"*
+- Powered by CLIP — no internet required
+
+### Face recognition
+- Faces are detected automatically on import
+- Go to **Albums → People** to see auto-grouped face clusters
+- Click a cluster to name the person — all their photos are collected
+
+### Duplicate review
+- **Maintenance → Duplicate Review** shows pairs grouped by visual similarity
+- Preview both images side by side, then keep one or both
+
+### Smart albums
+- **Albums → Generate Smart Albums** creates albums automatically:
+  - **Events** — photos taken within 3 days of each other in the same location
+  - **People** — one album per recognised face cluster
+  - **Custom** — define your own rules by tag, date range, or location
+
+### GPS map
+- Any photo with GPS EXIF data appears on the **Map** tab
+- Click a pin to open the photo
+- Filter by date range or person
+
+### Folder watcher
+- In **Import & Sort → Auto-Import**, enter a folder path and click **Start Watching**
+- New files dropped into that folder are imported automatically within ~10 seconds
+
+---
+
+## 🏗️ Architecture
+
+```
+ai-vault-core/
+├── app.py            # Streamlit UI (7 tabs)
+├── scanner.py        # Import, sort, dedup, smart albums, health checks
+├── extractors.py     # EXIF, GPS, face embeddings (FaceNet), magic-byte detection
+├── semantic.py       # CLIP embeddings for semantic search
+├── database.py       # SQLAlchemy models + SQLite (WAL mode)
+├── backfill.py       # Background CLIP embedding thread
+├── watcher.py        # Watchdog folder monitor with debounce
+├── config.py         # Central configuration (all magic numbers)
+├── app_logger.py     # Rotating file + console logger
+├── launcher.py       # Stdlib-only GUI launcher (compiled by PyInstaller)
+├── requirements.txt  # Exact pinned deps for Python 3.10+
+└── build/
+    ├── build_windows.bat   # Full Windows build pipeline
+    ├── setup.iss           # Inno Setup 6 installer script
+    ├── install_macos.sh    # macOS .app bundle creator
+    └── install_linux.sh    # Linux .desktop installer
+```
+
+**Key libraries:** Streamlit · PyTorch (CPU) · facenet-pytorch · Transformers/CLIP · OpenCV · SQLAlchemy · imagehash · exifread · watchdog · pydeck · Altair
+
+---
+
+## 🔨 Building from Source (Windows installer)
+
+Requirements on the build machine:
+- Python 3.10+ on PATH with all deps installed (see Developer setup above)
+- [Inno Setup 6](https://jrsoftware.org/isdl.php) installed
+- PyInstaller: `venv\Scripts\pip install pyinstaller pillow`
+
+```bat
+cd build
+build_windows.bat
+```
+
+Output: `build\AiVaultCore_Setup.exe` — single file, distribute freely.
+
+---
+
+## 🤝 Contributing
+
+Contributions are welcome! Please:
+
+1. Fork the repo and create a feature branch: `git checkout -b feature/my-feature`
+2. Make your changes with clear commit messages
+3. Open a Pull Request describing what you changed and why
+4. Ensure the app runs cleanly with `streamlit run app.py` before submitting
+
+### Ideas for contributions
+- [ ] Google Photos / iCloud import connector
+- [ ] HEIC thumbnail support on Windows
+- [ ] Timeline view (photo strip by date)
+- [ ] Face naming with manual correction UI
+- [ ] Export album as ZIP
+- [ ] Dark/light theme toggle
+
+---
+
+## 🐛 Troubleshooting
+
+**"Python 3.10+ not found"**  
+Install Python from [python.org](https://python.org/downloads). On Windows tick *"Add Python to PATH"* during install.
+
+**First launch is very slow**  
+Normal — downloading ~1.5 GB of ML model weights. Happens once only. Check `pip_install.log` next to `launcher.exe` for progress.
+
+**"Port 8501 is already in use"**  
+Another Streamlit app is running. Close it, or change the port in `.streamlit/config.toml`.
+
+**App opens but photos don't import**  
+Check the path contains photos with `.jpg`, `.png`, `.heic`, `.mp4` etc. See supported formats in `config.py → PHOTO_EXTENSIONS`.
+
+**Face recognition finds no faces**  
+FaceNet model downloads on first use (~90 MB). Requires a clear, front-facing face at reasonable resolution.
+
+**Full logs**  
+- `pip_install.log` — dependency install output  
+- `streamlit.log` — app server output  
+- `aivault.log` — app runtime log  
+All files sit next to `launcher.exe` in the install folder.
+
+---
+
+## 📄 License
+
+[MIT](LICENSE) — free to use, modify, and distribute. Attribution appreciated.
+
+---
+
+## 🙏 Acknowledgements
+
+- [Streamlit](https://streamlit.io) — UI framework
+- [facenet-pytorch](https://github.com/timesler/facenet-pytorch) — face detection & recognition
+- [OpenAI CLIP](https://github.com/openai/CLIP) via HuggingFace Transformers — semantic search
+- [PyTorch](https://pytorch.org) — ML runtime
+- [SQLAlchemy](https://sqlalchemy.org) — database ORM
+- [Inno Setup](https://jrsoftware.org/isinfo.php) — Windows installer
