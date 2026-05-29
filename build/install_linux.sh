@@ -1,8 +1,8 @@
-#!/usr/bin/env bash
+﻿#!/usr/bin/env bash
 # ============================================================
-# AI Vault Core — Linux Installer
+# AI Photo Manager — Linux Installer
 # ============================================================
-# Installs AI Vault Core to ~/.local/share/aivaultcore/ and
+# Installs AI Photo Manager to ~/.local/share/AiPhotoManager/ and
 # creates a .desktop launcher so it appears in your app menu.
 #
 # Usage (from the project root):
@@ -16,8 +16,8 @@
 
 set -euo pipefail
 
-APP_NAME="AI Vault Core"
-INSTALL_DIR="$HOME/.local/share/aivaultcore"
+APP_NAME="AI Photo Manager"
+INSTALL_DIR="$HOME/.local/share/AiPhotoManager"
 BIN_DIR="$HOME/.local/bin"
 DESKTOP_DIR="$HOME/.local/share/applications"
 ICON_DIR="$HOME/.local/share/icons/hicolor/256x256/apps"
@@ -26,7 +26,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 
 echo "============================================================"
-echo "  AI Vault Core — Linux Installer"
+echo "  AI Photo Manager — Linux Installer"
 echo "============================================================"
 
 # ── Find Python ────────────────────────────────────────────────
@@ -69,11 +69,11 @@ cp -r "$PROJECT_DIR/.streamlit" "$INSTALL_DIR/"
 # Copy icon if available
 mkdir -p "$ICON_DIR"
 if [ -f "$PROJECT_DIR/assets/icon.png" ]; then
-    cp "$PROJECT_DIR/assets/icon.png" "$ICON_DIR/aivaultcore.png"
+    cp "$PROJECT_DIR/assets/icon.png" "$ICON_DIR/AiPhotoManager.png"
 elif [ -f "$PROJECT_DIR/assets/icon.ico" ]; then
     # Convert ico → png if ImageMagick is available
     if command -v convert &>/dev/null; then
-        convert "$PROJECT_DIR/assets/icon.ico[0]" "$ICON_DIR/aivaultcore.png" 2>/dev/null || true
+        convert "$PROJECT_DIR/assets/icon.ico[0]" "$ICON_DIR/AiPhotoManager.png" 2>/dev/null || true
     fi
 fi
 
@@ -91,9 +91,9 @@ touch "$VENV_DIR/.deps_installed"
 
 # ── Write the launch script ────────────────────────────────────
 mkdir -p "$BIN_DIR"
-cat > "$BIN_DIR/aivaultcore" <<LAUNCHER
+cat > "$BIN_DIR/AiPhotoManager" <<LAUNCHER
 #!/usr/bin/env bash
-# AI Vault Core launcher
+# AI Photo Manager launcher
 INSTALL_DIR="$INSTALL_DIR"
 VENV_PYTHON="\$INSTALL_DIR/venv/bin/python"
 PORT=8501
@@ -130,20 +130,20 @@ fi
 
 wait \$STREAMLIT_PID
 LAUNCHER
-chmod +x "$BIN_DIR/aivaultcore"
+chmod +x "$BIN_DIR/AiPhotoManager"
 
 # ── Create .desktop file ───────────────────────────────────────
 mkdir -p "$DESKTOP_DIR"
-ICON_PATH="$ICON_DIR/aivaultcore.png"
+ICON_PATH="$ICON_DIR/AiPhotoManager.png"
 [ -f "$ICON_PATH" ] || ICON_PATH="image-x-generic"
 
-cat > "$DESKTOP_DIR/aivaultcore.desktop" <<DESKTOP
+cat > "$DESKTOP_DIR/AiPhotoManager.desktop" <<DESKTOP
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=AI Vault Core
+Name=AI Photo Manager
 Comment=Intelligent photo library and sorting tool
-Exec=$BIN_DIR/aivaultcore
+Exec=$BIN_DIR/AiPhotoManager
 Icon=$ICON_PATH
 Terminal=false
 Categories=Graphics;Photography;
@@ -152,7 +152,7 @@ StartupNotify=true
 DESKTOP
 
 # Make .desktop trusted on GNOME/Ubuntu
-chmod +x "$DESKTOP_DIR/aivaultcore.desktop"
+chmod +x "$DESKTOP_DIR/AiPhotoManager.desktop"
 command -v update-desktop-database &>/dev/null && \
     update-desktop-database "$DESKTOP_DIR" 2>/dev/null || true
 
@@ -160,7 +160,7 @@ echo ""
 echo "============================================================"
 echo "  Installation complete!"
 echo ""
-echo "  • Launch from app menu: search 'AI Vault Core'"
-echo "  • Or run from terminal: aivaultcore"
+echo "  • Launch from app menu: search 'AI Photo Manager'"
+echo "  • Or run from terminal: AiPhotoManager"
 echo "  • Installed at: $INSTALL_DIR"
 echo "============================================================"

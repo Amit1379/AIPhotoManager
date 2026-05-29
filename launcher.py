@@ -1,5 +1,5 @@
-"""
-AI Vault Core — Launcher
+﻿"""
+AI Photo Manager — Launcher
 ========================
 Stdlib-only entry point compiled by PyInstaller into a small launcher.exe.
 Responsibilities:
@@ -57,7 +57,7 @@ def _find_resource(filename: str) -> pathlib.Path:
 REQS_FILE  = _find_resource("requirements.txt")
 APP_SCRIPT = _find_resource("app.py")
 PORT           = 8501
-APP_TITLE      = "AI Vault Core"
+APP_TITLE      = "AI Photo Manager"
 APP_URL        = f"http://localhost:{PORT}"
 
 # Platform-specific venv Python / pip paths
@@ -278,7 +278,7 @@ class LauncherApp:
 
             # 4. Launch Streamlit — log output to file so errors are always readable
             streamlit_log = APP_DIR / "streamlit.log"
-            self._set_status("Starting AI Vault Core server…")
+            self._set_status("Starting AI Photo Manager server…")
             env = os.environ.copy()
             env["STREAMLIT_SERVER_HEADLESS"] = "true"
             env["STREAMLIT_SERVER_PORT"] = str(PORT)

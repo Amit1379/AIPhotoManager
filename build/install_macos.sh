@@ -1,6 +1,6 @@
-#!/usr/bin/env bash
+﻿#!/usr/bin/env bash
 # ============================================================
-# AI Vault Core — macOS App Bundle Installer
+# AI Photo Manager — macOS App Bundle Installer
 # ============================================================
 # Creates a proper macOS .app bundle in /Applications that
 # users can double-click from Finder.
@@ -16,8 +16,8 @@
 
 set -euo pipefail
 
-APP_NAME="AI Vault Core"
-APP_BUNDLE_NAME="AIVaultCore.app"
+APP_NAME="AI Photo Manager"
+APP_BUNDLE_NAME="AiPhotoManager.app"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 INSTALL_DIR="/Applications/${APP_BUNDLE_NAME}"
@@ -26,7 +26,7 @@ MACOS="${CONTENTS}/MacOS"
 RESOURCES="${CONTENTS}/Resources"
 
 echo "============================================================"
-echo "  AI Vault Core — macOS Installer"
+echo "  AI Photo Manager — macOS Installer"
 echo "============================================================"
 
 # ── Find Python ────────────────────────────────────────────────
@@ -63,12 +63,12 @@ sudo tee "$CONTENTS/Info.plist" > /dev/null <<PLIST
   "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key>           <string>AI Vault Core</string>
-    <key>CFBundleDisplayName</key>    <string>AI Vault Core</string>
-    <key>CFBundleIdentifier</key>     <string>com.aivault.core</string>
+    <key>CFBundleName</key>           <string>AI Photo Manager</string>
+    <key>CFBundleDisplayName</key>    <string>AI Photo Manager</string>
+    <key>CFBundleIdentifier</key>     <string>com.aiphotomgr.core</string>
     <key>CFBundleVersion</key>        <string>1.0.0</string>
     <key>CFBundleShortVersionString</key><string>1.0.0</string>
-    <key>CFBundleExecutable</key>     <string>aivault</string>
+    <key>CFBundleExecutable</key>     <string>aiphotomgr</string>
     <key>CFBundlePackageType</key>    <string>APPL</string>
     <key>LSMinimumSystemVersion</key> <string>11.0</string>
     <key>NSHighResolutionCapable</key><true/>
@@ -90,7 +90,7 @@ done
 sudo cp -r "$PROJECT_DIR/.streamlit" "$RESOURCES/"
 
 # Write the launcher shell script (the actual .app executable)
-sudo tee "$MACOS/aivault" > /dev/null <<'LAUNCHER'
+sudo tee "$MACOS/aiphotomgr" > /dev/null <<'LAUNCHER'
 #!/usr/bin/env bash
 # macOS .app launcher — runs inside Resources/
 BUNDLE_DIR="$(cd "$(dirname "$0")/../Resources" && pwd)"
@@ -118,20 +118,20 @@ for py in python3.14 python3.13 python3.12 python3.11 python3.10 python3; do
 done
 
 if [ -z "$SYSTEM_PY" ]; then
-    osascript -e 'display alert "AI Vault Core" message "Python 3.10+ is required. Install from python.org or via Homebrew: brew install python@3.12"'
+    osascript -e 'display alert "AI Photo Manager" message "Python 3.10+ is required. Install from python.org or via Homebrew: brew install python@3.12"'
     exit 1
 fi
 
 # Create venv on first run
 if [ ! -f "$VENV_PYTHON" ]; then
-    osascript -e 'display notification "Creating virtual environment (first run)…" with title "AI Vault Core"'
+    osascript -e 'display notification "Creating virtual environment (first run)…" with title "AI Photo Manager"'
     "$SYSTEM_PY" -m venv "$VENV_DIR"
 fi
 
 # Install deps if requirements changed
 MARKER="$VENV_DIR/.deps_installed"
 if [ "$REQS" -nt "$MARKER" ]; then
-    osascript -e 'display notification "Installing dependencies (first run — may take several minutes)…" with title "AI Vault Core"'
+    osascript -e 'display notification "Installing dependencies (first run — may take several minutes)…" with title "AI Photo Manager"'
     "$VENV_PYTHON" -m pip install --upgrade pip --quiet
     "$VENV_PYTHON" -m pip install --no-deps -r "$REQS" --quiet
     touch "$MARKER"
@@ -153,12 +153,12 @@ done
 
 open "$URL"
 
-osascript -e "display notification \"Running at $URL\" with title \"AI Vault Core\""
+osascript -e "display notification \"Running at $URL\" with title \"AI Photo Manager\""
 
 wait $STREAMLIT_PID
 LAUNCHER
 
-sudo chmod +x "$MACOS/aivault"
+sudo chmod +x "$MACOS/aiphotomgr"
 
 # ── Create venv for the app ────────────────────────────────────
 echo "[INFO] Setting up Python venv in app bundle…"
@@ -174,6 +174,6 @@ touch "$VENV_IN_BUNDLE/.deps_installed"
 echo ""
 echo "============================================================"
 echo "  Installation complete!"
-echo "  Open Finder → Applications → AI Vault Core"
-echo "  Or run: open /Applications/AIVaultCore.app"
+echo "  Open Finder → Applications → AI Photo Manager"
+echo "  Or run: open /Applications/AiPhotoManager.app"
 echo "============================================================"

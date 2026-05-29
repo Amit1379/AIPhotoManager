@@ -1,6 +1,6 @@
-@echo off
-title AI Vault Core
-echo Starting AI Vault Core...
+﻿@echo off
+title AI Photo Manager
+echo Starting AI Photo Manager...
 echo.
 
 echo [1] Checking venv...
@@ -28,7 +28,7 @@ if errorlevel 1 (
 )
 echo [3] OK
 
-echo [4] Launching AI Vault Core on http://localhost:8501 ...
+echo [4] Launching AI Photo Manager on http://localhost:8501 ...
 echo      Press Ctrl+C to stop.
 echo.
 venv\Scripts\python.exe -m streamlit run app.py --server.headless true

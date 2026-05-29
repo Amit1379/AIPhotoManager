@@ -1,4 +1,4 @@
-name: Build & Release
+﻿name: Build & Release
 
 # Triggers on a version tag: git tag v1.0.0 && git push --tags
 on:
@@ -78,28 +78,28 @@ jobs:
       - name: Rename installer with version
         run: |
           $tag = "${{ github.ref_name }}"
-          Move-Item build\AiVaultCore_Setup.exe "build\AiVaultCore_Setup_$tag.exe"
+          Move-Item build\AiPhotoManager_Setup.exe "build\AiPhotoManager_Setup_$tag.exe"
         shell: pwsh
 
       # ── 9. Upload artefact (available even on non-release runs) ─
       - name: Upload installer artefact
         uses: actions/upload-artifact@v4
         with:
-          name: AiVaultCore-Windows-Installer
-          path: build/AiVaultCore_Setup_*.exe
+          name: AiPhotoManager-Windows-Installer
+          path: build/AiPhotoManager_Setup_*.exe
           retention-days: 30
 
       # ── 10. Create GitHub Release ────────────────────────────
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: build/AiVaultCore_Setup_*.exe
+          files: build/AiPhotoManager_Setup_*.exe
           generate_release_notes: true
           body: |
-            ## AI Vault Core ${{ github.ref_name }}
+            ## AI Photo Manager ${{ github.ref_name }}
 
             ### 📥 Download
-            Click **AiVaultCore_Setup_${{ github.ref_name }}.exe** below to install on Windows.
+            Click **AiPhotoManager_Setup_${{ github.ref_name }}.exe** below to install on Windows.
 
             ### ⚡ First-run note
             On first launch the app downloads ML model weights (~1.5 GB).

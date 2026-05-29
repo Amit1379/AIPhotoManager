@@ -1,9 +1,9 @@
-@echo off
+﻿@echo off
 setlocal EnableDelayedExpansion
 :: ============================================================
-:: AI Vault Core — Windows Build Pipeline
+:: AI Photo Manager — Windows Build Pipeline
 :: ============================================================
-:: Produces:  build\AiVaultCore_Setup.exe
+:: Produces:  build\AiPhotoManager_Setup.exe
 ::
 :: Requirements (on the build machine):
 ::   • Python 3.10+ on PATH (for PyInstaller)
@@ -27,7 +27,7 @@ set "VENV_PYINSTALLER=%PROJECT_DIR%\venv\Scripts\pyinstaller.exe"
 
 echo.
 echo ============================================================
-echo  AI Vault Core — Windows Build
+echo  AI Photo Manager — Windows Build
 echo ============================================================
 
 :: ── Step 0: sanity checks ─────────────────────────────────────
@@ -116,7 +116,7 @@ if errorlevel 1 (
     echo [ERROR] Inno Setup compilation failed.
     pause & exit /b 1
 )
-echo [OK] Installer created → build\AiVaultCore_Setup.exe
+echo [OK] Installer created → build\AiPhotoManager_Setup.exe
 
 :skip_inno
 
@@ -125,8 +125,8 @@ echo.
 echo ============================================================
 echo  Build complete!
 echo ============================================================
-if exist "%SCRIPT_DIR%AiVaultCore_Setup.exe" (
-    echo  Installer : build\AiVaultCore_Setup.exe
+if exist "%SCRIPT_DIR%AiPhotoManager_Setup.exe" (
+    echo  Installer : build\AiPhotoManager_Setup.exe
     echo  Distribute this single file to end users.
 ) else (
     echo  Launcher  : dist\launcher\launcher.exe

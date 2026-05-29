@@ -1,5 +1,5 @@
-; AI Vault Core — Inno Setup 6 Script
-; Builds AiVaultCore_Setup.exe (self-contained Windows installer)
+﻿; AI Photo Manager — Inno Setup 6 Script
+; Builds AiPhotoManager_Setup.exe (self-contained Windows installer)
 ;
 ; Called by build_windows.bat which passes the resolved absolute project root:
 ;   ISCC.exe /DPROJECTDIR="C:\...\PhotoSorting" setup.iss
@@ -12,10 +12,10 @@
   #define PROJECTDIR SourcePath + "\.."
 #endif
 
-#define MyAppName      "AI Vault Core"
+#define MyAppName      "AI Photo Manager"
 #define MyAppVersion   "1.0.0"
-#define MyAppPublisher "AI Vault"
-#define MyAppURL       "https://github.com/your-org/ai-vault-core"
+#define MyAppPublisher "AI Photo Manager"
+#define MyAppURL       "https://github.com/your-org/ai-photo-manager"
 #define MyAppExeName   "launcher.exe"
 #define DistDir        PROJECTDIR + "\dist\launcher"
 #define AssetsDir      PROJECTDIR + "\assets"
@@ -33,7 +33,7 @@ DefaultDirName={localappdata}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 OutputDir={#SourcePath}
-OutputBaseFilename=AiVaultCore_Setup
+OutputBaseFilename=AiPhotoManager_Setup
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
@@ -91,9 +91,9 @@ Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName} now"; Flags
 Type: filesandordirs; Name: "{app}\venv"
 Type: filesandordirs; Name: "{app}\thumbnails"
 Type: files;          Name: "{app}\library.db"
-Type: files;          Name: "{app}\aivault.log"
-Type: files;          Name: "{app}\aivault.log.1"
-Type: files;          Name: "{app}\aivault.log.2"
+Type: files;          Name: "{app}\aiphotomgr.log"
+Type: files;          Name: "{app}\aiphotomgr.log.1"
+Type: files;          Name: "{app}\aiphotomgr.log.2"
 
 [Code]
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -109,7 +109,7 @@ begin
     begin
       if MsgBox(
         'Do you want to keep your photo library database?' + #13#10 +
-        '(Choose No to permanently delete all AI Vault Core data)',
+        '(Choose No to permanently delete all AI Photo Manager data)',
         mbConfirmation, MB_YESNO
       ) = IDYES then
         RenameFile(DbPath, KeepPath);

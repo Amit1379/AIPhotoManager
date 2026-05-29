@@ -1,4 +1,4 @@
-"""
+﻿"""
 app_logger.py — Centralised logging setup.
 Import get_logger() in every module instead of using print().
 """
@@ -8,7 +8,7 @@ import os
 from config import LOG_LEVEL, LOG_FORMAT, LOG_DATE_FORMAT
 
 _PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
-_LOG_FILE = os.path.join(_PROJECT_DIR, "aivault.log")
+_LOG_FILE = os.path.join(_PROJECT_DIR, "aiphotomgr.log")
 
 _configured = False
 

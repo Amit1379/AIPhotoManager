@@ -1,11 +1,11 @@
-# AI Vault Core 🖼️
+﻿# AI Photo Manager 🖼️
 
 **AI-powered photo library organiser** — sort, search, and manage thousands of photos and videos with face recognition, semantic search, duplicate detection, GPS mapping, and smart albums. Runs entirely on your local machine; no cloud, no subscriptions.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue)](https://python.org)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)](#installation)
-[![Release](https://img.shields.io/github/v/release/amit1379singh/ai-vault-core?include_prereleases)](https://github.com/amit1379singh/ai-vault-core/releases/latest)
+[![Release](https://img.shields.io/github/v/release/amit1379singh/ai-photo-manager?include_prereleases)](https://github.com/amit1379singh/ai-photo-manager/releases/latest)
 
 ---
 
@@ -31,7 +31,7 @@
 
 ## 🚀 Quick Start (Windows — recommended)
 
-1. **Download** `AiVaultCore_Setup.exe` from the [latest release](https://github.com/amit1379singh/ai-vault-core/releases/latest)
+1. **Download** `AiPhotoManager_Setup.exe` from the [latest release](https://github.com/amit1379singh/ai-photo-manager/releases/latest)
 2. **Run** the installer — no admin rights required
 3. **Launch** from the Start Menu or Desktop shortcut
 4. On **first launch** the app downloads ML models (~1.5 GB) — this takes a few minutes once, then never again
@@ -45,30 +45,30 @@
 ## 💻 Installation
 
 ### Windows (installer)
-Download `AiVaultCore_Setup.exe` from [Releases](https://github.com/amit1379singh/ai-vault-core/releases/latest) and run it.
+Download `AiPhotoManager_Setup.exe` from [Releases](https://github.com/amit1379singh/ai-photo-manager/releases/latest) and run it.
 
 ### macOS
 ```bash
-git clone https://github.com/amit1379singh/ai-vault-core.git
-cd ai-vault-core
+git clone https://github.com/amit1379singh/ai-photo-manager.git
+cd ai-photo-manager
 chmod +x build/install_macos.sh
 ./build/install_macos.sh
 ```
-Opens as `/Applications/AIVaultCore.app`.
+Opens as `/Applications/AiPhotoManager.app`.
 
 ### Linux
 ```bash
-git clone https://github.com/amit1379singh/ai-vault-core.git
-cd ai-vault-core
+git clone https://github.com/amit1379singh/ai-photo-manager.git
+cd ai-photo-manager
 chmod +x build/install_linux.sh
 ./build/install_linux.sh
 ```
-Adds to your app launcher as **AI Vault Core**. Also available on PATH as `aivaultcore`.
+Adds to your app launcher as **AI Photo Manager**. Also available on PATH as `AiPhotoManager`.
 
 ### Developer / manual setup
 ```bash
-git clone https://github.com/amit1379singh/ai-vault-core.git
-cd ai-vault-core
+git clone https://github.com/amit1379singh/ai-photo-manager.git
+cd ai-photo-manager
 python -m venv venv
 
 # Windows
@@ -142,7 +142,7 @@ venv/bin/streamlit run app.py
 ## 🏗️ Architecture
 
 ```
-ai-vault-core/
+ai-photo-manager/
 ├── app.py            # Streamlit UI (7 tabs)
 ├── scanner.py        # Import, sort, dedup, smart albums, health checks
 ├── extractors.py     # EXIF, GPS, face embeddings (FaceNet), magic-byte detection
@@ -177,7 +177,7 @@ cd build
 build_windows.bat
 ```
 
-Output: `build\AiVaultCore_Setup.exe` — single file, distribute freely.
+Output: `build\AiPhotoManager_Setup.exe` — single file, distribute freely.
 
 ---
 
@@ -220,7 +220,7 @@ FaceNet model downloads on first use (~90 MB). Requires a clear, front-facing fa
 **Full logs**  
 - `pip_install.log` — dependency install output  
 - `streamlit.log` — app server output  
-- `aivault.log` — app runtime log  
+- `aiphotomgr.log` — app runtime log  
 All files sit next to `launcher.exe` in the install folder.
 
 ---

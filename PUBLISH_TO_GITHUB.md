@@ -1,4 +1,4 @@
-# How to Publish AI Vault Core to GitHub
+﻿# How to Publish AI Photo Manager to GitHub
 
 Step-by-step guide — run these commands once, then every future release
 is a single `git tag + push`.
@@ -11,14 +11,14 @@ is a single `git tag + push`.
 
 1. Go to https://github.com/new
 2. Fill in:
-   - **Repository name:** `ai-vault-core`
+   - **Repository name:** `ai-photo-manager`
    - **Description:** `AI-powered local photo library — face recognition, semantic search, duplicate detection, GPS map`
    - **Visibility:** Public
    - ❌ Do NOT tick "Add a README" (we already have one)
    - ❌ Do NOT add .gitignore or licence (we already have both)
 3. Click **Create repository**
 4. Copy the URL shown — it will be:
-   `https://github.com/YOUR-USERNAME/ai-vault-core.git`
+   `https://github.com/YOUR-USERNAME/ai-photo-manager.git`
 
 ### Step 2 — Initialise git and push
 
@@ -27,9 +27,9 @@ Open a terminal in `C:\AllUserData\Amit\PhotoSorting\` and run:
 ```bat
 git init
 git add .
-git commit -m "Initial release: AI Vault Core v1.0.0"
+git commit -m "Initial release: AI Photo Manager v1.0.0"
 git branch -M main
-git remote add origin https://github.com/YOUR-USERNAME/ai-vault-core.git
+git remote add origin https://github.com/YOUR-USERNAME/ai-photo-manager.git
 git push -u origin main
 ```
 
@@ -45,11 +45,11 @@ git push origin v1.0.0
 This push triggers the GitHub Actions workflow in `.github/workflows/release.yml`.
 Within ~10 minutes it will:
 - Build `launcher.exe` with PyInstaller
-- Build `AiVaultCore_Setup_v1.0.0.exe` with Inno Setup
+- Build `AiPhotoManager_Setup_v1.0.0.exe` with Inno Setup
 - Create a GitHub Release with the installer attached for download
 
 Check progress at:
-`https://github.com/YOUR-USERNAME/ai-vault-core/actions`
+`https://github.com/YOUR-USERNAME/ai-photo-manager/actions`
 
 ---
 
@@ -72,7 +72,7 @@ Check progress at:
 
 GitHub Actions builds and publishes the new installer automatically.
 The release appears at:
-`https://github.com/YOUR-USERNAME/ai-vault-core/releases`
+`https://github.com/YOUR-USERNAME/ai-photo-manager/releases`
 
 ---
 
@@ -81,7 +81,7 @@ The release appears at:
 After pushing, update the two badge URLs in `README.md` to use your actual username:
 
 ```markdown
-[![Release](https://img.shields.io/github/v/release/YOUR-USERNAME/ai-vault-core...
+[![Release](https://img.shields.io/github/v/release/YOUR-USERNAME/ai-photo-manager...
 ```
 
 Replace `amit1379singh` with your GitHub username.
@@ -98,7 +98,7 @@ Steps:
 1. Spins up a `windows-latest` runner
 2. Installs Python 3.12, Inno Setup 6, all pip dependencies
 3. Runs PyInstaller → `dist\launcher\launcher.exe`
-4. Runs Inno Setup → `AiVaultCore_Setup_v1.x.x.exe`
+4. Runs Inno Setup → `AiPhotoManager_Setup_v1.x.x.exe`
 5. Creates a GitHub Release with the `.exe` attached
 6. Users can download directly from the Releases page
 
@@ -109,7 +109,7 @@ Cost: **free** for public repos on GitHub.
 ## Repository structure after push
 
 ```
-ai-vault-core/
+ai-photo-manager/
 ├── .github/
 │   └── workflows/
 │       └── release.yml          ← auto-build on tag push

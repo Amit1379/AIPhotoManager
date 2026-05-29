@@ -1,4 +1,4 @@
-"""
+﻿"""
 scanner.py — Directory scanning, media processing, and physical file organisation.
 """
 
@@ -580,7 +580,7 @@ def scan_directory(
 
     msg = f"Added {added} files. Skipped {skipped} duplicates/existing."
     if errors:
-        msg += f" {errors} errors — see aivault.log for details."
+        msg += f" {errors} errors — see aiphotomgr.log for details."
 
     return {"status": "success" if not errors else "partial", "message": msg, "added": added, "skipped": skipped, "errors": errors}
 

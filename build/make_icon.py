@@ -1,4 +1,4 @@
-"""
+﻿"""
 Generate a simple placeholder icon.ico for the build if none exists.
 Requires Pillow (already in the venv).
 Run via: venv\\Scripts\\python build\\make_icon.py
@@ -40,7 +40,7 @@ def _make_icon():
 def _make_banner():
     img = Image.new("RGB", (497, 314), (26, 80, 139))
     draw = ImageDraw.Draw(img)
-    draw.text((20, 130), "AI Vault Core", fill=(255, 255, 255))
+    draw.text((20, 130), "AI Photo Manager", fill=(255, 255, 255))
     draw.text((20, 160), "Your intelligent photo library", fill=(180, 210, 240))
     img.save(BANNER_PATH, format="BMP")
     print(f"Created {BANNER_PATH}")

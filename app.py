@@ -1,4 +1,4 @@
-import os
+﻿import os
 import json
 import shutil
 from datetime import datetime, date
@@ -24,7 +24,7 @@ _DB_PATH = os.path.join(_PROJECT_DIR, "library.db")
 
 init_db()
 
-st.set_page_config(page_title="AI Vault Core", page_icon="🗄️", layout="wide")
+st.set_page_config(page_title="AI Photo Manager", page_icon="🗄️", layout="wide")
 
 st.markdown("""
 <style>
@@ -87,7 +87,7 @@ def _validate_dir_input(path: str, label: str):
 
 
 # ── Sidebar ───────────────────────────────────────────────────────────
-st.sidebar.title("🗄️ AI Vault Core")
+st.sidebar.title("🗄️ AI Photo Manager")
 
 _ss = SessionLocal()
 try:

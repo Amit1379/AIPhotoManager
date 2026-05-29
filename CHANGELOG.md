@@ -1,6 +1,6 @@
-# Changelog
+﻿# Changelog
 
-All notable changes to AI Vault Core are documented here.  
+All notable changes to AI Photo Manager are documented here.  
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
