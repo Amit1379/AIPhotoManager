@@ -27,6 +27,8 @@ class Media(Base):
     lon            = Column(Float,    nullable=True)   # GPS longitude (decimal degrees)
     description    = Column(Text,     nullable=True)
     tags           = Column(Text,     nullable=True)   # JSON list
+    is_favorite    = Column(Integer,  nullable=True, default=0, index=True)  # 0/1 star toggle
+    rating         = Column(Integer,  nullable=True, default=0)              # 0–5 stars
 
     faces         = relationship("FaceLink",        back_populates="media", cascade="all, delete-orphan")
     semantic_data = relationship("SemanticEmbedding", uselist=False, back_populates="media", cascade="all, delete-orphan")
@@ -127,6 +129,8 @@ def _migrate_schema():
         ("media", "tags",           "TEXT"),
         ("media", "lat",            "REAL"),
         ("media", "lon",            "REAL"),
+        ("media", "is_favorite",    "INTEGER"),
+        ("media", "rating",         "INTEGER"),
     ]
     # Performance indexes — created on existing DBs that predate index=True.
     # CREATE INDEX IF NOT EXISTS is idempotent and cheap to re-run.
@@ -136,6 +140,7 @@ def _migrate_schema():
         ("ix_media_location_str",     "media",      "location_str"),
         ("ix_face_links_person_label","face_links", "person_label"),
         ("ix_face_links_media_id",    "face_links", "media_id"),
+        ("ix_media_is_favorite",      "media",      "is_favorite"),
     ]
     with engine.connect() as conn:
         from sqlalchemy import inspect as sa_inspect

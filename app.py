@@ -286,9 +286,13 @@ def render_gallery(prefix, fixed_media_type, session):
         month_names = ["All","Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
         month_filter = st.selectbox("Month", month_names, key=f"{prefix}_month")
 
+    favorites_only = st.toggle("⭐ Favorites only", key=f"{prefix}_favonly")
+
     # ── Build DB query ────────────────────────────────────────────────
     query = session.query(Media).filter(Media.media_type == fixed_media_type)
 
+    if favorites_only:
+        query = query.filter(Media.is_favorite == 1)
     if face_filter != "All":
         query = query.join(FaceLink).filter(FaceLink.person_label == face_filter)
     if location_filter != "All":
@@ -396,6 +400,18 @@ def render_gallery(prefix, fixed_media_type, session):
                 if media.description:
                     caption += f"\n📝 {media.description[:80]}{'…' if len(media.description) > 80 else ''}"
                 st.caption(caption)
+
+                # ⭐ Favorite toggle
+                is_fav = bool(media.is_favorite)
+                fav_label = "⭐ Favorited" if is_fav else "☆ Favorite"
+                if st.button(fav_label, key=f"{prefix}_fav_{media.id}",
+                             use_container_width=True):
+                    media.is_favorite = 0 if is_fav else 1
+                    try:
+                        session.commit()
+                    except Exception:
+                        session.rollback()
+                    st.rerun()
             except Exception:
                 st.write(f"⚠️ {media.filename}")
 
