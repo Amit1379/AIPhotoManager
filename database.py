@@ -17,12 +17,12 @@ class Media(Base):
     id             = Column(Integer, primary_key=True)
     filepath       = Column(String,  unique=True, nullable=False, index=True)
     filename       = Column(String,  nullable=False)
-    media_type     = Column(String,  nullable=False)   # 'photo' | 'video'
+    media_type     = Column(String,  nullable=False, index=True)   # 'photo' | 'video'
     phash          = Column(String,  nullable=True, index=True)
     filesize_bytes = Column(Integer, nullable=True)
 
-    date_taken     = Column(DateTime, nullable=True)
-    location_str   = Column(String,   nullable=True)
+    date_taken     = Column(DateTime, nullable=True, index=True)
+    location_str   = Column(String,   nullable=True, index=True)
     lat            = Column(Float,    nullable=True)   # GPS latitude  (decimal degrees)
     lon            = Column(Float,    nullable=True)   # GPS longitude (decimal degrees)
     description    = Column(Text,     nullable=True)
@@ -37,8 +37,8 @@ class FaceLink(Base):
     __tablename__ = 'face_links'
 
     id           = Column(Integer, primary_key=True)
-    media_id     = Column(Integer, ForeignKey('media.id', ondelete='CASCADE'))
-    person_label = Column(String,  nullable=False)
+    media_id     = Column(Integer, ForeignKey('media.id', ondelete='CASCADE'), index=True)
+    person_label = Column(String,  nullable=False, index=True)
 
     media = relationship("Media", back_populates="faces")
 
@@ -128,6 +128,15 @@ def _migrate_schema():
         ("media", "lat",            "REAL"),
         ("media", "lon",            "REAL"),
     ]
+    # Performance indexes — created on existing DBs that predate index=True.
+    # CREATE INDEX IF NOT EXISTS is idempotent and cheap to re-run.
+    index_migrations = [
+        ("ix_media_media_type",       "media",      "media_type"),
+        ("ix_media_date_taken",       "media",      "date_taken"),
+        ("ix_media_location_str",     "media",      "location_str"),
+        ("ix_face_links_person_label","face_links", "person_label"),
+        ("ix_face_links_media_id",    "face_links", "media_id"),
+    ]
     with engine.connect() as conn:
         from sqlalchemy import inspect as sa_inspect
         insp = sa_inspect(engine)
@@ -140,3 +149,19 @@ def _migrate_schema():
                         conn.commit()
             except Exception:
                 pass
+        existing_tables = set(insp.get_table_names())
+        for idx_name, table, col in index_migrations:
+            try:
+                if table in existing_tables:
+                    conn.execute(text(
+                        f"CREATE INDEX IF NOT EXISTS {idx_name} ON {table} ({col})"
+                    ))
+                    conn.commit()
+            except Exception:
+                pass
+        # Keep the query planner's statistics current for fast plans.
+        try:
+            conn.execute(text("ANALYZE"))
+            conn.commit()
+        except Exception:
+            pass
