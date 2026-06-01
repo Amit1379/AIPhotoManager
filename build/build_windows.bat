@@ -34,7 +34,7 @@ echo ============================================================
 if not exist "%VENV_PYTHON%" (
     echo [ERROR] venv not found at %PROJECT_DIR%\venv
     echo         Run:  python -m venv venv
-    echo               venv\Scripts\pip install --no-deps -r requirements.txt
+    echo               venv\Scripts\pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
     echo               venv\Scripts\pip install pyinstaller pillow
     pause & exit /b 1
 )
@@ -63,7 +63,7 @@ if exist "%PROJECT_DIR%\build\launcher" (
 
 :: ── Step 3: PyInstaller — compile launcher.py ─────────────────
 echo.
-echo [STEP 1/3] Compiling launcher.exe with PyInstaller…
+echo [STEP 1/2] Compiling launcher.exe with PyInstaller…
 "%VENV_PYINSTALLER%" ^
     --name launcher ^
     --onedir ^
@@ -95,7 +95,7 @@ echo [OK] launcher.exe compiled → dist\launcher\launcher.exe
 
 :: ── Step 4: Inno Setup ────────────────────────────────────────
 echo.
-echo [STEP 2/3] Building installer with Inno Setup…
+echo [STEP 2/2] Building installer with Inno Setup…
 
 set "ISCC="
 for %%P in (
@@ -127,7 +127,7 @@ echo.
 echo ============================================================
 echo  Build complete!
 echo ============================================================
-if exist "%SCRIPT_DIR%AiPhotoManager_Setup.exe" (
+if exist "%SCRIPT_DIR%\AiPhotoManager_Setup.exe" (
     echo  Installer : build\AiPhotoManager_Setup.exe
     echo  Distribute this single file to end users.
 ) else (

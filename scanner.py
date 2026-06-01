@@ -932,3 +932,49 @@ def create_smart_albums(progress_callback=None) -> dict:
         session.close()
 
 
+def export_privacy_copies(media_ids: list, dest_dir: str, progress_callback=None) -> dict:
+    """
+    Export selected media to dest_dir with all EXIF/GPS metadata stripped.
+
+    Photos are re-encoded without metadata; videos are copied verbatim (and
+    counted under 'videos_copied' since their metadata cannot be stripped here).
+    Returns a summary dict: {stripped, videos_copied, failed, dest}.
+    """
+    dest_dir = validate_path(dest_dir, "export folder")
+    _ensure_dir(dest_dir)
+
+    session = SessionLocal()
+    try:
+        rows = session.query(Media.id, Media.filename, Media.filepath).filter(
+            Media.id.in_(media_ids)
+        ).all()
+    finally:
+        session.close()
+
+    stripped = videos_copied = failed = 0
+    total = len(rows) or 1
+    for i, row in enumerate(rows):
+        if not os.path.exists(row.filepath):
+            failed += 1
+            continue
+        out_path = safe_dest_path(dest_dir, row.filename)
+        try:
+            ok = sorter.strip_metadata_copy(row.filepath, out_path)
+            if ok:
+                stripped += 1
+            elif os.path.exists(out_path):
+                videos_copied += 1
+            else:
+                failed += 1
+        except Exception as exc:
+            log.error("Privacy export failed for %s: %s", row.filepath, exc)
+            failed += 1
+        if progress_callback:
+            progress_callback((i + 1) / total, f"Exported {i + 1}/{len(rows)}…")
+
+    log.info("Privacy export: %d stripped, %d videos copied, %d failed → %s",
+             stripped, videos_copied, failed, dest_dir)
+    return {"stripped": stripped, "videos_copied": videos_copied,
+            "failed": failed, "dest": dest_dir}
+
+

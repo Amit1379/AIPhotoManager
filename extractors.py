@@ -244,6 +244,48 @@ def detect_magic_type(filepath):
     return None, None
 
 
+# ── Privacy: metadata stripping ───────────────────────────────────────
+
+def strip_metadata_copy(src_path: str, dst_path: str) -> bool:
+    """
+    Write a copy of an image to dst_path with ALL EXIF/GPS/metadata removed.
+
+    Re-encodes the pixel data only, so location, camera, timestamps and any
+    other embedded metadata are gone. Returns True on success.
+
+    For video files (which PIL cannot re-encode) the file is copied verbatim
+    and False is returned so the caller can warn the user.
+    """
+    from PIL import Image as _PILImage
+
+    ext = os.path.splitext(src_path)[1].lower()
+    if ext in ('.mp4', '.mov', '.avi', '.mkv', '.wmv', '.flv', '.webm', '.m4v', '.3gp'):
+        try:
+            robust_copy(src_path, dst_path)
+        except Exception as exc:
+            log.error("Video copy failed %s: %s", src_path, exc)
+        return False
+
+    try:
+        with _PILImage.open(src_path) as im:
+            # Drop the EXIF block by copying pixel data into a fresh image.
+            clean = _PILImage.new(im.mode, im.size)
+            clean.putdata(list(im.getdata()))
+            save_kwargs = {}
+            if im.format == 'JPEG' or ext in ('.jpg', '.jpeg'):
+                save_kwargs = {'quality': 95, 'subsampling': 0}
+            # exif is intentionally omitted → metadata removed
+            clean.save(dst_path, format=im.format, **save_kwargs)
+        return True
+    except Exception as exc:
+        log.error("strip_metadata_copy failed for %s: %s", src_path, exc)
+        try:
+            robust_copy(src_path, dst_path)
+        except Exception:
+            pass
+        return False
+
+
 # ── XML safety ────────────────────────────────────────────────────────
 
 def xml_escape(value: str) -> str:

@@ -26,6 +26,8 @@ thumbnails/
 .cache/
 aivault.log
 aivault.log.*
+aiphotomgr.log
+aiphotomgr.log.*
 pip_install.log
 streamlit_log.log
 streamlit.log

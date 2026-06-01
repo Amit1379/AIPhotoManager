@@ -391,6 +391,8 @@ def render_gallery(prefix, fixed_media_type, session):
                 date_str   = media.date_taken.strftime("%b %Y") if media.date_taken else "No date"
                 face_tags  = ", ".join(f.person_label for f in media.faces) if media.faces else ""
                 caption    = f"**{media.filename}**\n📅 {date_str}"
+                if media.rating:
+                    caption += f" · {'⭐' * int(media.rating)}"
                 if media.location_str and media.location_str != "Unknown_Location":
                     caption += f" · 📍 {media.location_str}"
                 if face_tags:
@@ -516,12 +518,23 @@ def render_gallery(prefix, fixed_media_type, session):
             placeholder="Birthday party at the beach…",
             height=80,
         )
+        rcol, fcol = st.columns(2)
+        with rcol:
+            new_rating = st.slider("⭐ Rating", 0, 5,
+                                   value=int(edit_media.rating or 0),
+                                   key=f"{prefix}_erate_{selected_id}")
+        with fcol:
+            new_fav = st.checkbox("❤️ Favorite",
+                                  value=bool(edit_media.is_favorite),
+                                  key=f"{prefix}_efav_{selected_id}")
 
         if st.button("💾 Save Changes & Update XMP", key=f"{prefix}_save_{selected_id}", type="primary"):
             try:
                 edit_media.date_taken   = datetime.combine(new_date, datetime.min.time())
                 edit_media.location_str = new_location.strip() or "Unknown_Location"
                 edit_media.description  = new_desc.strip() or None
+                edit_media.rating       = int(new_rating)
+                edit_media.is_favorite  = 1 if new_fav else 0
 
                 session.query(FaceLink).filter(FaceLink.media_id == edit_media.id).delete()
                 new_labels = [p.strip() for p in new_people.split(",") if p.strip()]
@@ -811,6 +824,48 @@ def render_analytics():
 # ── Maintenance ───────────────────────────────────────────────────────
 def render_maintenance():
     st.title("🔧 Maintenance")
+
+    # ── Privacy Export (strip EXIF/GPS) ───────────────────────────────
+    with st.expander("🛡️ Privacy Export — strip EXIF/GPS before sharing"):
+        st.caption(
+            "Export copies with all location, camera, and timestamp metadata "
+            "removed. Originals are never modified. Photos are re-encoded; "
+            "videos are copied as-is (their metadata can't be stripped here)."
+        )
+        s = SessionLocal()
+        try:
+            scope = st.radio("What to export:",
+                             ["⭐ Favorites only", "📸 All photos"],
+                             key="priv_scope", horizontal=True)
+            q = s.query(Media.id).filter(Media.media_type == "photo")
+            if scope.startswith("⭐"):
+                q = q.filter(Media.is_favorite == 1)
+            ids = [r[0] for r in q.all()]
+            st.caption(f"{len(ids)} file(s) match.")
+            dest = st.text_input("📂 Export destination folder:",
+                                 placeholder="C:\\Users\\Name\\SafeToShare",
+                                 key="priv_dest")
+            if st.button("🛡️ Export stripped copies", type="primary",
+                         key="priv_go", disabled=not ids):
+                resolved, err = _validate_dir_input(dest, "Destination")
+                if err:
+                    st.error(err)
+                else:
+                    bar = st.progress(0.0, text="Starting…")
+                    res = scanner.export_privacy_copies(
+                        ids, resolved,
+                        progress_callback=lambda p, m: bar.progress(min(p, 1.0), text=m),
+                    )
+                    bar.empty()
+                    st.success(
+                        f"✅ {res['stripped']} photo(s) stripped, "
+                        f"{res['videos_copied']} video(s) copied, "
+                        f"{res['failed']} failed → {res['dest']}"
+                    )
+                    _write_audit(s, "privacy_export",
+                                 f"{res['stripped']} stripped to {res['dest']}")
+        finally:
+            s.close()
 
     # ── 0. Auto-Import Watcher ────────────────────────────────────────
     with st.expander("👁 Auto-Import Watcher", expanded=True):
@@ -1260,9 +1315,82 @@ def render_albums():
                 s.close()
 
 
+# ── Timeline ──────────────────────────────────────────────────────────
+def render_timeline():
+    st.title("🕒 Timeline")
+    st.caption("Your library by date. Click a month to preview it.")
+    s = SessionLocal()
+    try:
+        rows = (
+            s.query(
+                extract('year', Media.date_taken).label('y'),
+                extract('month', Media.date_taken).label('m'),
+                func.count(Media.id).label('n'),
+            )
+            .filter(Media.date_taken.isnot(None))
+            .group_by('y', 'm')
+            .order_by(text('y DESC'), text('m DESC'))
+            .all()
+        )
+        if not rows:
+            st.info("No dated media yet. Import photos with EXIF dates to build a timeline.")
+            return
+
+        # Bar chart of activity over time
+        month_lbls = ["", "Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
+        df = pd.DataFrame([
+            {"period": f"{int(r.y):04d}-{int(r.m):02d}",
+             "label": f"{month_lbls[int(r.m)]} {int(r.y)}",
+             "count": int(r.n)} for r in rows
+        ])
+        chart = (
+            alt.Chart(df.sort_values("period"))
+            .mark_bar(color="#1a508b")
+            .encode(
+                x=alt.X("period:N", title="Month", sort=None),
+                y=alt.Y("count:Q", title="Items"),
+                tooltip=["label", "count"],
+            )
+            .properties(height=220)
+        )
+        st.altair_chart(chart, use_container_width=True)
+
+        # Per-year expanders with month breakdown
+        years = sorted({int(r.y) for r in rows}, reverse=True)
+        for yr in years:
+            yr_rows = [r for r in rows if int(r.y) == yr]
+            yr_total = sum(int(r.n) for r in yr_rows)
+            with st.expander(f"📅 {yr} — {yr_total} items", expanded=(yr == years[0])):
+                for r in sorted(yr_rows, key=lambda x: int(x.m), reverse=True):
+                    mo = int(r.m)
+                    c1, c2 = st.columns([3, 1])
+                    c1.markdown(f"**{month_lbls[mo]} {yr}** — {int(r.n)} items")
+                    if c2.button("Preview", key=f"tl_{yr}_{mo}"):
+                        st.session_state["tl_preview"] = (yr, mo)
+                    if st.session_state.get("tl_preview") == (yr, mo):
+                        previews = (
+                            s.query(Media)
+                            .filter(extract('year', Media.date_taken) == yr,
+                                    extract('month', Media.date_taken) == mo)
+                            .order_by(Media.date_taken.desc())
+                            .limit(8).all()
+                        )
+                        pcols = st.columns(4)
+                        for i, m in enumerate(previews):
+                            tp = os.path.join(_CACHE_DIR, f"thumb_{m.id}.jpg")
+                            disp = tp if os.path.exists(tp) else m.filepath
+                            try:
+                                pcols[i % 4].image(disp, use_container_width=True)
+                            except Exception:
+                                pcols[i % 4].caption(m.filename)
+    finally:
+        s.close()
+
+
 # ── Main tabs ─────────────────────────────────────────────────────────
-tab_images, tab_videos, tab_import, tab_analytics, tab_map, tab_albums, tab_maintenance = st.tabs([
-    "📸 Photos", "🎥 Videos", "🔄 Import & Sort", "📊 Analytics",
+(tab_images, tab_videos, tab_import, tab_timeline, tab_analytics,
+ tab_map, tab_albums, tab_maintenance) = st.tabs([
+    "📸 Photos", "🎥 Videos", "🔄 Import & Sort", "🕒 Timeline", "📊 Analytics",
     "🗺️ Map", "📚 Albums", "🔧 Maintenance",
 ])
 
@@ -1284,6 +1412,9 @@ with tab_import:
     st.title("🔄 Bulk Import & Sort")
     st.markdown("Import all media types from a source directory and sort them on disk.")
     render_import_form("bulk_imp", None)
+
+with tab_timeline:
+    render_timeline()
 
 with tab_map:
     render_map()

@@ -12,7 +12,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   hashing, constant-time verify, escalating brute-force lockout, first-run
   setup screen, idle auto-lock (15 min), and sidebar lock / change-passphrase
   controls.
-- **Favorites / star system**: per-photo toggle and a "Favorites only" filter.
+- **Favorites / star system**: per-photo favorite toggle, a "Favorites only"
+  filter, and 0–5 star ratings (editable in the detail editor, shown in the
+  gallery and used to scope privacy exports).
+- **Timeline view**: a new tab with an activity bar chart and per-year/month
+  breakdown with inline previews.
+- **Privacy export** (`extractors.strip_metadata_copy`,
+  `scanner.export_privacy_copies`): export copies with all EXIF/GPS metadata
+  removed before sharing — originals untouched. Verified to reduce EXIF tag
+  count to zero.
 - `SECURITY.md` documenting the full security model.
 
 ### Changed

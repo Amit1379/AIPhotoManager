@@ -24,7 +24,9 @@
 | 🩺 **Library health** | Find missing files, orphaned records, broken thumbnails |
 | 🎬 **Video support** | Thumbnails, date, and face extraction from video files |
 | 🗺️ **XMP sidecars** | Adobe-compatible metadata written alongside originals |
-| ⭐ **Favorites** | Star your best shots and filter to favorites only |
+| ⭐ **Favorites & ratings** | Star your best shots (0–5) and filter to favorites only |
+| 🕒 **Timeline** | Browse your library by year/month with activity charts |
+| 🛡️ **Privacy export** | Export copies with all EXIF/GPS metadata stripped before sharing |
 | 🔒 **App lock** | Passphrase-protected with brute-force lockout and idle auto-lock |
 
 > All AI runs **100% locally** — CLIP, FaceNet, and face clustering never send data anywhere.
