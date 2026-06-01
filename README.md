@@ -24,8 +24,19 @@
 | 🩺 **Library health** | Find missing files, orphaned records, broken thumbnails |
 | 🎬 **Video support** | Thumbnails, date, and face extraction from video files |
 | 🗺️ **XMP sidecars** | Adobe-compatible metadata written alongside originals |
+| ⭐ **Favorites** | Star your best shots and filter to favorites only |
+| 🔒 **App lock** | Passphrase-protected with brute-force lockout and idle auto-lock |
 
 > All AI runs **100% locally** — CLIP, FaceNet, and face clustering never send data anywhere.
+
+## 🔒 Security & Privacy
+
+- **Passphrase app-lock** — PBKDF2-hashed (240k iterations), constant-time verify, escalating brute-force lockout, 15-minute idle auto-lock.
+- **Loopback-only** — the server binds to `localhost`; never exposed to your network.
+- **No telemetry, no cloud** — usage stats are off and nothing leaves your machine.
+
+See [SECURITY.md](SECURITY.md) for the full security model and the
+reset-passphrase procedure.
 
 ---
 

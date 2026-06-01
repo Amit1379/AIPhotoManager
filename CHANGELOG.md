@@ -5,6 +5,28 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [1.1.0] — 2026-06-01
+
+### Added
+- **Passphrase app-lock** (`security.py`, `auth_gate.py`): PBKDF2-HMAC-SHA256
+  hashing, constant-time verify, escalating brute-force lockout, first-run
+  setup screen, idle auto-lock (15 min), and sidebar lock / change-passphrase
+  controls.
+- **Favorites / star system**: per-photo toggle and a "Favorites only" filter.
+- `SECURITY.md` documenting the full security model.
+
+### Changed
+- Server now binds to `localhost` only (no LAN exposure); fixed CORS/XSRF
+  config conflict; disabled the file watcher for faster startup.
+
+### Performance
+- Added indexes on `media.media_type`, `media.date_taken`,
+  `media.location_str`, `media.is_favorite`, `face_links.person_label`, and
+  `face_links.media_id`, with `ANALYZE` on startup. Sidebar counts and gallery
+  filters now use covering-index searches instead of full table scans.
+
+---
+
 ## [1.0.0] — 2026-05-29
 
 ### Added
