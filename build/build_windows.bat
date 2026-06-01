@@ -79,6 +79,8 @@ echo [STEP 1/3] Compiling launcher.exe with PyInstaller…
     --add-data "%PROJECT_DIR%\app_logger.py;." ^
     --add-data "%PROJECT_DIR%\backfill.py;." ^
     --add-data "%PROJECT_DIR%\watcher.py;." ^
+    --add-data "%PROJECT_DIR%\security.py;." ^
+    --add-data "%PROJECT_DIR%\auth_gate.py;." ^
     --distpath "%PROJECT_DIR%\dist" ^
     --workpath "%PROJECT_DIR%\build\pyinstaller_work" ^
     --specpath "%SCRIPT_DIR%" ^

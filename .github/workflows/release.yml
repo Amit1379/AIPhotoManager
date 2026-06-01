@@ -59,6 +59,8 @@ jobs:
             --add-data "$proj\app_logger.py;." `
             --add-data "$proj\backfill.py;." `
             --add-data "$proj\watcher.py;." `
+            --add-data "$proj\security.py;." `
+            --add-data "$proj\auth_gate.py;." `
             --distpath "$proj\dist" `
             --workpath "$proj\build\pyinstaller_work" `
             --specpath "$proj\build" `

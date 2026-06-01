@@ -298,6 +298,7 @@ class LauncherApp:
                 [str(VENV_PYTHON), "-m", "streamlit", "run",
                  str(APP_SCRIPT),
                  "--server.headless=true",
+                 "--server.address=localhost",
                  f"--server.port={PORT}",
                  "--browser.gatherUsageStats=false"],
                 cwd=app_cwd,

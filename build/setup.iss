@@ -68,6 +68,8 @@ Source: "{#PROJECTDIR}\config.py";       DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PROJECTDIR}\app_logger.py";   DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PROJECTDIR}\backfill.py";     DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PROJECTDIR}\watcher.py";      DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PROJECTDIR}\security.py";     DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PROJECTDIR}\auth_gate.py";    DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PROJECTDIR}\requirements.txt";DestDir: "{app}"; Flags: ignoreversion
 
 ; Streamlit configuration

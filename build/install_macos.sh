@@ -82,6 +82,7 @@ echo "[INFO] Copying application sources…"
 SRC_FILES=(
     app.py scanner.py extractors.py semantic.py database.py
     config.py app_logger.py backfill.py watcher.py launcher.py
+    security.py auth_gate.py
     requirements.txt
 )
 for f in "${SRC_FILES[@]}"; do

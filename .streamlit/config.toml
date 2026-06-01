@@ -1,9 +1,11 @@
 [server]
 headless = true          # no auto browser-open; no email prompt
+address = "localhost"    # SECURITY: bind to loopback only — never expose to LAN
 port = 8501
-enableCORS = false
-enableXsrfProtection = true
+enableCORS = true        # must stay true when XSRF protection is on
+enableXsrfProtection = true   # SECURITY: CSRF cookie on every request
 maxUploadSize = 200      # MB — raise if you need larger file uploads via UI
+fileWatcherType = "none" # faster startup; the app does not need hot-reload
 
 [browser]
 gatherUsageStats = false

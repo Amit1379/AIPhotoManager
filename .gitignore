@@ -20,6 +20,8 @@ build/launcher.spec
 library.db
 library.db-wal
 library.db-shm
+.security.json
+.security.json.tmp
 thumbnails/
 .cache/
 aivault.log

@@ -12,6 +12,7 @@ from sqlalchemy import extract, func, distinct, text
 import scanner
 import backfill
 import watcher as _watcher
+import auth_gate
 from app_logger import get_logger
 from config import PAGE_SIZE, SEMANTIC_THRESHOLD
 from database import SessionLocal, Media, FaceLink, SemanticEmbedding, AuditLog, Album, AlbumMedia, init_db, _PROJECT_DIR
@@ -25,6 +26,10 @@ _DB_PATH = os.path.join(_PROJECT_DIR, "library.db")
 init_db()
 
 st.set_page_config(page_title="AI Photo Manager", page_icon="🗄️", layout="wide")
+
+# ── App lock ──────────────────────────────────────────────────────────
+# Blocks all content behind a passphrase until the user authenticates.
+auth_gate.require_auth()
 
 st.markdown("""
 <style>
@@ -88,6 +93,8 @@ def _validate_dir_input(path: str, label: str):
 
 # ── Sidebar ───────────────────────────────────────────────────────────
 st.sidebar.title("🗄️ AI Photo Manager")
+
+auth_gate.render_sidebar_controls()
 
 _ss = SessionLocal()
 try:
