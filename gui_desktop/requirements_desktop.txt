@@ -1,0 +1,5 @@
+# Desktop GUI requirements (in addition to base requirements.txt)
+# Install with: pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt -r gui_desktop/requirements_desktop.txt
+
+PySide6==6.10.0
+matplotlib==3.10.0
