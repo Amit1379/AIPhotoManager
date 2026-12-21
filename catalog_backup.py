@@ -16,6 +16,7 @@ smart-search vectors are left out (they are rebuilt after a restore).
 
 import os
 import re
+import shutil
 import sqlite3
 import threading
 from contextlib import closing
@@ -133,6 +134,45 @@ def _valid_catalog(path: str) -> tuple[bool, str]:
         return False, f"Cannot read the backup: {exc}"
 
 
+PREVIEWS_KEEP = 2      # preview sets kept from resets (they can be large)
+
+
+def _previews_dir(backup_path: str) -> str:
+    return os.path.splitext(backup_path)[0] + "-previews"
+
+
+def stash_previews(backup_path: str, cache_dir: str) -> str | None:
+    """
+    Before a reset: move the previews next to the backup instead of deleting
+    them. For photos whose original is offline the preview is the only copy,
+    and preview file names follow catalog ids, so they only fit that backup.
+    """
+    if not backup_path or not os.path.isdir(cache_dir):
+        return None
+    dest = _previews_dir(backup_path)
+    os.makedirs(dest, exist_ok=True)
+    for name in os.listdir(cache_dir):
+        if name.startswith("thumb_"):
+            shutil.move(os.path.join(cache_dir, name), os.path.join(dest, name))
+    sets = sorted((d for d in os.listdir(BACKUP_DIR) if d.endswith("-previews")), reverse=True)
+    for old in sets[PREVIEWS_KEEP:]:
+        shutil.rmtree(os.path.join(BACKUP_DIR, old), ignore_errors=True)
+    return dest
+
+
+def _restore_previews(backup_path: str) -> int:
+    src = _previews_dir(backup_path)
+    if not os.path.isdir(src):
+        return 0
+    cache = os.path.join(DATA_DIR, ".cache")
+    os.makedirs(cache, exist_ok=True)
+    n = 0
+    for name in os.listdir(src):
+        shutil.copy2(os.path.join(src, name), os.path.join(cache, name))
+        n += 1
+    return n
+
+
 def restore_backup(path: str) -> tuple[bool, str]:
     """
     Replace the current catalog with a backup. The current catalog is backed
@@ -155,6 +195,7 @@ def restore_backup(path: str) -> tuple[bool, str]:
         with closing(sqlite3.connect(path)) as s, closing(sqlite3.connect(dst)) as d:
             s.backup(d)
     database.init_db()
-    log.warning("Catalog restored from %s", path)
+    previews = _restore_previews(path)
+    log.warning("Catalog restored from %s (%d previews)", path, previews)
     when = datetime.strptime(_NAME_RE.match(os.path.basename(path)).group(1), "%Y%m%d-%H%M%S")
     return True, f"Restored the library as it was on {when:%d %b %Y at %H:%M}."

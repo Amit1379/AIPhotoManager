@@ -358,7 +358,7 @@ def test_settings_backup_and_restore(tmp_path, make_jpeg):
     at.text_input(key="bk_confirm").set_value("RESTORE").run()
     at.button(key="bk_restore").click().run()
     assert not at.exception, [e.value for e in at.exception]
-    assert "Restored the library" in _text(at)
+    assert any("Restored the library" in t.value for t in at.toast), "restore reports success"
     assert len(_media()) == 3
     shutil.rmtree(catalog_backup.BACKUP_DIR, ignore_errors=True)
 
@@ -420,3 +420,65 @@ def test_people_review_names_unknown_face(tmp_path, make_jpeg):
     s = database.SessionLocal()
     assert s.query(database.FaceLink).filter_by(person_label="Mum").count() == 2
     s.close()
+
+
+def test_undo_keeps_library_filters(tmp_path, make_jpeg):
+    _many(tmp_path, make_jpeg, 4)
+    _import(tmp_path, make_jpeg)
+    at = _app("Library")
+    total = len(_media())
+    at.text_input(key="f_text").set_value("m00").run()
+    import re
+    m = re.search(r"([\d,]+) items?<", _text(at))
+    filtered = int(m.group(1).replace(",", "")) if m else None
+    assert filtered and filtered < total
+    at.toggle[0].set_value(True).run()
+    at.button(key="sel_all_btn").click().run()
+    at.select_slider(key="bulk_rating").set_value(2)
+    at.button(key="bulk_rate_go").click().run()
+    at.button(key="undo_last").click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    m = re.search(r"([\d,]+) items?<", _text(at))
+    assert m and int(m.group(1).replace(",", "")) == filtered, "the search filter survives Undo"
+
+
+def test_people_review_stays_open_after_an_action(tmp_path, make_jpeg):
+    import json
+    _import(tmp_path, make_jpeg)
+    ids = [m.id for m in _media()]
+    s = database.SessionLocal()
+    v = [1.0] + [0.0] * 511
+    s.add(database.FaceLink(media_id=ids[0], person_label="Mum", embedding_json=json.dumps(v),
+                            bbox=json.dumps([0.1, 0.1, 0.6, 0.6])))
+    for mid in ids[1:3]:
+        s.add(database.FaceLink(media_id=mid, person_label="Unknown", embedding_json=json.dumps(v),
+                                bbox=json.dumps([0.1, 0.1, 0.6, 0.6])))
+    s.query(database.Media).update({"faces_scanned": 1})
+    s.commit()
+    s.close()
+    at = _app("People")
+    at.segmented_control(key="ppl_view").set_value("Review").run()
+    [b for b in at.button if b.label == "Mum?"][0].click().run()
+    assert at.segmented_control(key="ppl_view").value == "Review"
+    assert "Unrecognised faces" in _text(at), "still on Review after naming a face"
+
+
+def test_reset_then_restore_picks_the_before_reset_backup(tmp_path, make_jpeg):
+    import shutil
+    import catalog_backup
+    shutil.rmtree(catalog_backup.BACKUP_DIR, ignore_errors=True)
+    _import(tmp_path, make_jpeg)
+    at = _app("Settings")
+    at.button(key="bk_now").click().run()
+    at.button(key="bk_now").click().run()
+    sb = at.selectbox(key="bk_choice")
+    sb.set_value(sb.options[-1]).run()                  # the user looked at an older backup
+    at.text_input(key="confirm_reset_word").set_value("RESET").run()
+    [b for b in at.button if b.label == "Reset library"][0].click().run()
+    assert len(_media()) == 0
+    assert at.selectbox(key="bk_choice").value.endswith("before reset")
+    at.text_input(key="bk_confirm").set_value("RESTORE").run()
+    at.button(key="bk_restore").click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert len(_media()) == 3, "restoring the preselected backup undoes the reset"
+    shutil.rmtree(catalog_backup.BACKUP_DIR, ignore_errors=True)

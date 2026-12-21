@@ -73,6 +73,17 @@ def _source_for(media_id, filepath, media_type="photo"):
 
 
 def _run_backfill(semantic_engine):
+    while True:
+        _run_once(semantic_engine)
+        with _lock:
+            if not _state.pop("again", False):
+                return
+            _state["running"] = True
+        log.info("Backfill: the library changed during the run — checking again.")
+
+
+def _run_once(semantic_engine):
+    from sqlalchemy.exc import IntegrityError
     from database import SessionLocal, Media, SemanticEmbedding
     s = SessionLocal()
     added = failed = from_preview = 0
@@ -96,15 +107,23 @@ def _run_backfill(semantic_engine):
             if batch:
                 results = semantic_engine.extract_batch_embeddings(
                     [src for _, _, src in batch], batch_size=BACKFILL_BATCH_SIZE)
+                # The library can change while we work (undo, restore, removal):
+                # keep only rows that still exist and have no vector yet.
+                live = {r[0] for r in s.query(Media.id).filter(Media.id.in_([b[0] for b in batch]))} - \
+                       {r[0] for r in s.query(SemanticEmbedding.media_id)
+                        .filter(SemanticEmbedding.media_id.in_([b[0] for b in batch]))}
                 for mid, p, src in batch:
                     emb = results.get(src)
-                    if emb:
+                    if emb and mid in live:
                         s.add(SemanticEmbedding(media_id=mid, embedding_json=emb))
                         added += 1
                         from_preview += src != p
-                    else:
+                    elif not emb:
                         failed += 1
-                s.commit()
+                try:
+                    s.commit()
+                except IntegrityError:          # a row vanished between the check and the commit
+                    s.rollback()
             _set(done=min(i + BACKFILL_BATCH_SIZE, total), added=added, failed=failed,
                  from_preview=from_preview)
 
@@ -127,7 +146,10 @@ def _run_backfill(semantic_engine):
 def restart(semantic_engine) -> bool:
     """Run the backfill again (e.g. from a button). Returns False if one is running."""
     with _lock:
-        if _state["running"] or semantic_engine is None:
+        if semantic_engine is None:
+            return False
+        if _state["running"]:
+            _state["again"] = True      # the running pass checks again when it ends
             return False
         _state["started"] = False
     return ensure_started(semantic_engine, force=True)

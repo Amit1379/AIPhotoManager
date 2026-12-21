@@ -276,7 +276,10 @@ def _tool_maintenance():
             bar.empty()
             txt.empty()
             _write_audit("maintenance", f"Rebuilt {n} thumbnails.")
-            st.success(f"Rebuilt {n:,} previews.")
+            skipped = getattr(scanner.rebuild_all_thumbnails, "skipped", 0)
+            st.success(f"Rebuilt {n:,} previews."
+                       + (f" {skipped:,} items were skipped because their original is not available; "
+                          "their current previews were kept." if skipped else ""))
     with st.container(border=True):
         st.markdown("**Database cleanup**")
         st.caption("Remove leftover search and face records that no longer belong to any item.")

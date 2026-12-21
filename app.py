@@ -31,7 +31,7 @@ from semantic import EmbeddingIndex
 
 log = get_logger(__name__)
 from ui_common import (
-    _FILTER_KEYS, _backup, _cached_albums, _cached_cameras, _cached_face_labels, _cached_locations, _cached_years, _checkpoint, _clear_filters, _empty, _get_tags, _go, _header, _invalidate, _keyboard_shortcuts, _library_stats, _people_of, _placeholder, _progress, _scroll_to_top, _set_people, _set_tags, _show_image, _thumb, _validate_dir_input, _write_audit, _write_sidecar, format_size, get_semantic_engine,
+    _FILTER_KEYS, _cached_albums, _cached_cameras, _cached_face_labels, _cached_locations, _cached_years, _checkpoint, _clear_filters, _empty, _get_tags, _go, _header, _invalidate, _keyboard_shortcuts, _library_stats, _people_of, _placeholder, _progress, _scroll_to_top, _set_people, _set_tags, _show_image, _thumb, _validate_dir_input, _write_audit, _write_sidecar, format_size, get_semantic_engine,
 )
 from ui_people import (
     page_people,
@@ -280,22 +280,29 @@ def _sidebar_status():
         st.caption(":material/visibility: Auto-import " + ("importing…" if ws["scanning"] else "is watching"))
 
 
+def _do_undo():
+    """Runs as a click callback, i.e. before the page is drawn. Calling
+    st.rerun() from the sidebar instead would end the run before the page's
+    widgets exist, and Streamlit would then drop their state (filters reset)."""
+    ok, msg = undo.undo_last()
+    _write_audit("undo", msg)
+    _invalidate()
+    get_embedding_index.clear()
+    backfill.restart(sem_engine)        # re-index anything that came back
+    st.session_state["sel_gen"] = st.session_state.get("sel_gen", 0) + 1
+    st.session_state.pop("sel_all", None)
+    st.session_state.pop("dup_groups", None)     # results may miss the photos that came back
+    st.session_state["flash"] = ("success" if ok else "error", msg)
+
+
 def _undo_button():
     last = undo.last()
     if not last:
         return
     when = last["when"].strftime("%H:%M") if last["when"].date() == datetime.now().date() \
         else last["when"].strftime("%d %b")
-    if st.button(f"Undo: {last['label']}", icon=":material/undo:", key="undo_last", width="stretch",
-                 help=f"Reverses the last change ({when}). Ctrl+Z also works."):
-        ok, msg = undo.undo_last()
-        _write_audit("undo", msg)
-        _invalidate()
-        get_embedding_index.clear()
-        backfill.restart(sem_engine)        # re-index anything that came back
-        st.session_state["sel_gen"] = st.session_state.get("sel_gen", 0) + 1
-        st.session_state["flash"] = ("success" if ok else "error", msg)
-        st.rerun()
+    st.button(f"Undo: {last['label']}", icon=":material/undo:", key="undo_last", width="stretch",
+              help=f"Reverses the last change ({when}). Ctrl+Z also works.", on_click=_do_undo)
 
 
 if "flash" in st.session_state:
@@ -1031,6 +1038,38 @@ def page_insights():
 # ══════════════════════════════════════════════════════════════════════
 # Settings
 # ══════════════════════════════════════════════════════════════════════
+def _do_restore(opts):
+    ok, msg = catalog_backup.restore_backup(opts[st.session_state["bk_choice"]])
+    if ok:
+        _invalidate()
+        get_embedding_index.clear()
+        backfill.restart(sem_engine)     # rebuild smart-search data
+        st.session_state.pop("bk_confirm", None)
+        msg += " Smart search is being rebuilt in the background."
+    st.session_state["flash"] = ("success" if ok else "error", msg)
+
+
+def _do_reset():
+    st.session_state.pop("confirm_reset_word", None)
+    bpath = catalog_backup.safe_backup("before-reset")
+    if not bpath:
+        st.session_state["flash"] = ("error", "Could not make a backup first, so nothing was reset — see the log.")
+        return
+    try:
+        catalog_backup.stash_previews(bpath, _CACHE_DIR)
+        reset_database()
+        if os.path.exists(_CACHE_DIR):
+            shutil.rmtree(_CACHE_DIR)
+        _invalidate()
+        get_embedding_index.clear()
+        log.info("Library reset by user.")
+        st.session_state["flash"] = ("success", "Library reset. To undo it, restore the “before reset” "
+                                     "backup in Catalog backups.")
+    except Exception as exc:
+        log.error("Reset failed: %s", exc)
+        st.session_state["flash"] = ("error", f"Reset failed: {exc}")
+
+
 def _backups_ui():
     st.caption("The catalog holds your people, keywords, ratings, albums and library folders. It is backed up "
                f"daily and before every bulk change; the newest {catalog_backup.KEEP} backups are kept. "
@@ -1053,19 +1092,17 @@ def _backups_ui():
                      hide_index=True, width="stretch", height=min(36 * (len(backups) + 1), 260))
         with st.expander("Restore a backup", icon=":material/settings_backup_restore:"):
             opts = {f"{b['when']:%d %b %Y %H:%M} — {b['reason']}": b["path"] for b in backups}
-            choice = st.selectbox("Backup", list(opts), key="bk_choice")
+            # A widget with a key keeps its old pick when options change, which after a
+            # reset would preselect an older backup: start from the newest whenever the list changes.
+            if st.session_state.get("bk_list") != list(opts):
+                st.session_state["bk_list"] = list(opts)
+                st.session_state.pop("bk_choice", None)
+            st.selectbox("Backup", list(opts), key="bk_choice")
             st.caption("The library returns to how it was at that moment. Your current state is backed up "
                        "first, so this can be undone. Photo files are not touched.")
             word = st.text_input("Type RESTORE to confirm", key="bk_confirm")
-            if st.button("Restore", key="bk_restore", disabled=word != "RESTORE", icon=":material/history:"):
-                ok, msg = catalog_backup.restore_backup(opts[choice])
-                if ok:
-                    _invalidate()
-                    get_embedding_index.clear()
-                    backfill.restart(sem_engine)     # rebuild smart-search data
-                    st.success(msg + " Smart search is being rebuilt in the background.")
-                else:
-                    st.error(msg)
+            st.button("Restore", key="bk_restore", disabled=word != "RESTORE", icon=":material/history:",
+                      on_click=_do_restore, args=(opts,))
     else:
         st.caption("No backups yet.")
 
@@ -1093,21 +1130,11 @@ def page_settings():
             s.close()
     with st.container(border=True):
         st.markdown("**Reset library**")
-        st.caption("Deletes the library index (tags, ratings, albums, people) and previews. "
-                   "Your photo files are not touched. A catalog backup is made first, so the index can be "
-                   "restored from Catalog backups above; previews are rebuilt from the files.")
+        st.caption("Empties the library index (tags, ratings, albums, people). Your photo files are not "
+                   "touched. A catalog backup is made first and the previews are kept with it, so restoring "
+                   "that backup from Catalog backups above brings everything back.")
         word = st.text_input("Type RESET to confirm", key="confirm_reset_word")
-        if st.button("Reset library", icon=":material/warning:", disabled=word != "RESET"):
-            _backup("before-reset")
-            try:
-                reset_database()
-                if os.path.exists(_CACHE_DIR):
-                    shutil.rmtree(_CACHE_DIR)
-                _invalidate()
-                log.info("Library reset by user.")
-                st.success("Library reset.")
-            except Exception as exc:
-                st.error(f"Reset failed: {exc}")
+        st.button("Reset library", icon=":material/warning:", disabled=word != "RESET", on_click=_do_reset)
     st.caption(f"Library data folder: {DATA_DIR}")
 
 

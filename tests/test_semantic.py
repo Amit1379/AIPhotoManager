@@ -93,3 +93,29 @@ def test_real_clip_ranks_matching_text_first(make_jpeg):
     r = float(np.dot(q, json.loads(embs[red])))
     b = float(np.dot(q, json.loads(embs[blue])))
     assert r > b
+
+
+def test_backfill_survives_a_photo_removed_mid_run(make_jpeg):
+    import backfill
+    s = SessionLocal()
+    paths = [str(make_jpeg(f"b{i}.jpg", pattern=i + 1)) for i in range(3)]
+    for p in paths:
+        s.add(Media(filepath=p, filename=p.rsplit("\\", 1)[-1], media_type="photo"))
+    s.commit()
+    ids = [m.id for m in s.query(Media).order_by(Media.id)]
+    s.close()
+
+    class Engine:
+        def extract_batch_embeddings(self, srcs, batch_size=32):
+            d = SessionLocal()
+            d.query(Media).filter(Media.id == ids[0]).delete()     # e.g. an undo removes it meanwhile
+            d.commit()
+            d.close()
+            return {src: json.dumps([0.1] * 512) for src in srcs}
+
+    backfill._run_once(Engine())
+    assert backfill.get_state().get("error") is None
+    s = SessionLocal()
+    got = {r[0] for r in s.query(SemanticEmbedding.media_id)}
+    s.close()
+    assert got == set(ids[1:])

@@ -312,6 +312,10 @@ def rebuild_all_thumbnails(progress_callback=None):
                 os.remove(os.path.join(_CACHE_DIR, name))
             except OSError:
                 pass
+    # A preview whose original is missing is the only copy left: keep it untouched.
+    all_media = [r for r in all_media if r[1] and os.path.exists(r[1])]
+    rebuild_all_thumbnails.skipped = total - len(all_media)
+    total = len(all_media)
     done = ok = 0
     with ThreadPoolExecutor(max_workers=IO_WORKERS) as pool:
         futures = [pool.submit(create_thumbnail, fpath, mtype, mid, None, True)
@@ -579,6 +583,14 @@ def create_smart_albums(progress_callback=None) -> dict:
             .all()
         )
 
+        import metadata as _md
+        # A date guessed from a folder name ("2014-04") says nothing about the day,
+        # so those photos can't be split into real events: group them by month.
+        by_month = {}
+        for p in [p for p in photos if _md.is_approximate(p)]:
+            by_month.setdefault((p.date_taken.year, p.date_taken.month), []).append(p)
+        photos = [p for p in photos if not _md.is_approximate(p)]
+
         events, current_event = [], []
         prev_date = prev_loc = None
         for photo in photos:
@@ -600,6 +612,9 @@ def create_smart_albums(progress_callback=None) -> dict:
                 prev_loc = loc
         if len(current_event) >= ALBUM_MIN_PHOTOS:
             events.append(current_event)
+        month_events = {id(g) for g in by_month.values() if len(g) >= ALBUM_MIN_PHOTOS}
+        events.extend(g for g in by_month.values() if id(g) in month_events)
+        events.sort(key=lambda g: g[0].date_taken)
 
         used_names = {n for (n,) in session.query(Album.name)}
         for idx, event_photos in enumerate(events):
@@ -609,7 +624,9 @@ def create_smart_albums(progress_callback=None) -> dict:
             loc_str = next((p.location_str for p in event_photos
                             if p.location_str and p.location_str != "Unknown_Location"), None)
             city = loc_str.split("_")[0] if loc_str else None
-            if first.date_taken.date() == last.date_taken.date():
+            if id(event_photos) in month_events:
+                when = first.date_taken.strftime("%b %Y")
+            elif first.date_taken.date() == last.date_taken.date():
                 when = first.date_taken.strftime("%d %b %Y")
             else:
                 when = f"{first.date_taken.strftime('%d %b')} – {last.date_taken.strftime('%d %b %Y')}"

@@ -5,6 +5,30 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [1.5.1] — 2026-12-21
+
+Fixes found by checking every feature end to end on a copy of a real library.
+
+### Fixed
+- **Reset no longer loses previews.** Previews are kept with the "before reset"
+  backup and come back when it is restored — for photos whose original is offline
+  the preview is the only copy.
+- **Restore picks the right backup.** After a reset, restore or new backup the
+  picker starts at the newest backup instead of keeping an older selection.
+- **Sidebar counts update** right after a reset or restore.
+- **Undo keeps your filters and search.** Undo runs before the page is drawn, so
+  the Library no longer jumps back to "all items"; stale duplicate results are cleared.
+- **People → Review stays open** after naming, joining or dismissing a face.
+- **Smart-search indexing survives library changes** (undo, restore, removal)
+  during a run, and runs again when asked while busy.
+- **Auto-created albums** group photos with folder-name dates by month ("Apr 2014")
+  instead of inventing an exact day.
+- **Rebuild previews** skips items whose original is missing (their previews are
+  kept) and says how many.
+- Wording: the old-faces banner counts photos, not "face records".
+
+---
+
 ## [1.5.0] — 2026-12-21
 
 Fixes from a root-cause review of the whole app: every change can be undone,

@@ -165,8 +165,8 @@ def _review_faces(people):
     if counts["legacy"]:
         with st.container(border=True):
             st.markdown("**Faces from an older version**")
-            st.caption(f"{counts['legacy']:,} face records have no face position, so they cannot be shown or "
-                       "used to recognise people in new photos. Rebuilding finds the faces again (from the "
+            st.caption(f"Faces in {counts['legacy']:,} photos were saved by an older version without their "
+                       "position, so they cannot be shown or used to recognise people in new photos. Rebuilding finds the faces again (from the "
                        "original, or the preview if the original is missing) and keeps every name you gave.")
             if st.button("Rebuild faces", type="primary", icon=":material/face_retouching_natural:",
                          key="face_rebuild"):
@@ -283,9 +283,15 @@ def page_people():
         return
 
     todo = counts["unnamed_people"] + counts["unknown_faces"] + (1 if counts["legacy"] else 0)
-    view = st.segmented_control("View", ["People", f"Review ({todo:,})" if todo else "Review"],
-                                default="People", key="ppl_view", label_visibility="collapsed")
-    if view and view.startswith("Review"):
+    # Fixed option labels: a label that changes (e.g. with a count) makes Streamlit
+    # treat it as a new widget and jump back to "People" after every action.
+    v1, v2 = st.columns([2, 5], vertical_alignment="center")
+    with v1:
+        view = st.segmented_control("View", ["People", "Review"], default="People", key="ppl_view",
+                                    label_visibility="collapsed")
+    if todo:
+        v2.caption(f":material/pending_actions: {todo:,} to review")
+    if view == "Review":
         _review_faces(people)
         return
 

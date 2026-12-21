@@ -232,3 +232,22 @@ def test_privacy_export_skips_videos_and_strips_photos(tmp_path, make_jpeg):
 def test_invalid_source_returns_error():
     res = scanner.scan_directory("Z:/definitely/not/here")
     assert res["status"] == "error"
+
+
+def test_smart_albums_group_folder_dates_by_month(tmp_path, make_jpeg):
+    from datetime import datetime as _dt
+    src = tmp_path / "src"
+    for i in range(6):
+        make_jpeg(f"f{i}.jpg", folder=src, pattern=i + 1, color=(i * 30, 20, 20))
+    _scan(str(src), deduplicate=False)
+    s = SessionLocal()
+    for i, m in enumerate(s.query(Media).order_by(Media.id)):
+        # three photos from an "Apr 2014" folder, three from "Jun 2014"
+        m.date_taken, m.date_source = _dt(2014, 4 if i < 3 else 6, 1), "folder"
+    s.commit()
+    s.close()
+    scanner.create_smart_albums()
+    s = SessionLocal()
+    names = sorted(a.name for a in s.query(Album).filter_by(album_type="event"))
+    s.close()
+    assert names == ["📅 Apr 2014", "📅 Jun 2014"], names

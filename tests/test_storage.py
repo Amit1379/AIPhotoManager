@@ -212,3 +212,22 @@ def test_backups_are_pruned_and_daily_runs_once(monkeypatch):
     shutil.rmtree(catalog_backup.BACKUP_DIR)
     assert catalog_backup.daily_backup() is not None
     assert catalog_backup.list_backups()[0]["when"].date() == datetime.now().date()
+
+
+def test_reset_keeps_previews_with_its_backup(tmp_path, make_jpeg):
+    lib = _lib(tmp_path, make_jpeg)
+    _scan(lib)
+    cache = os.path.join(catalog_backup.DATA_DIR, ".cache")
+    thumbs = sorted(n for n in os.listdir(cache) if n.startswith("thumb_"))
+    assert thumbs
+    for p in lib.rglob("*.jpg"):            # originals go offline: previews are now the only copy
+        p.unlink()
+    path = catalog_backup.create_backup("before-reset")
+    catalog_backup.stash_previews(path, cache)
+    database.reset_database()
+    shutil.rmtree(cache)
+
+    ok, msg = catalog_backup.restore_backup(path)
+    assert ok, msg
+    assert len(_rows()) == 3
+    assert sorted(n for n in os.listdir(cache) if n.startswith("thumb_")) == thumbs
