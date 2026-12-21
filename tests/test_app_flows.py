@@ -361,3 +361,62 @@ def test_settings_backup_and_restore(tmp_path, make_jpeg):
     assert "Restored the library" in _text(at)
     assert len(_media()) == 3
     shutil.rmtree(catalog_backup.BACKUP_DIR, ignore_errors=True)
+
+
+def _many(tmp_path, make_jpeg, n):
+    import scanner
+    lib = tmp_path / "many"
+    for i in range(n):
+        make_jpeg(f"m{i:03d}.jpg", folder=lib, pattern=i % 7 + 1, color=(i * 3 % 255, 40, 90))
+    scanner.scan_directory(str(lib), do_faces=False, process_semantic=False, deduplicate=False)
+    return lib
+
+
+def test_library_show_more_and_select_all_with_undo(tmp_path, make_jpeg):
+    _many(tmp_path, make_jpeg, 34)
+    n = len(_media())
+    assert n > 30
+    at = _app("Library")
+    assert f"Show more · {n - 30} left" in [b.label for b in at.button]
+    at.button(key="lib_more").click().run()
+    assert not any(b.key == "lib_more" for b in at.button)
+
+    at.toggle[0].set_value(True).run()
+    at.button(key="sel_all_btn").click().run()
+    assert f"{n} selected" in _text(at)
+    at.select_slider(key="bulk_rating").set_value(4)
+    at.button(key="bulk_rate_go").click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert all(m.rating == 4 for m in _media())
+
+    at.button(key="undo_last").click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert all(not m.rating for m in _media()), "Undo puts every rating back"
+    at.run()    # the app reruns itself after undo; the test harness needs a nudge
+    assert not any(b.key == "undo_last" for b in at.button), "nothing left to undo"
+
+
+def test_people_review_names_unknown_face(tmp_path, make_jpeg):
+    import json
+    _import(tmp_path, make_jpeg)
+    ids = [m.id for m in _media()]
+    s = database.SessionLocal()
+    v = [1.0] + [0.0] * 511
+    s.add(database.FaceLink(media_id=ids[0], person_label="Mum", embedding_json=json.dumps(v),
+                            bbox=json.dumps([0.1, 0.1, 0.6, 0.6])))
+    s.add(database.FaceLink(media_id=ids[1], person_label="Unknown", embedding_json=json.dumps(v),
+                            bbox=json.dumps([0.1, 0.1, 0.6, 0.6])))
+    s.query(database.Media).update({"faces_scanned": 1})
+    s.commit()
+    s.close()
+    at = _app("People")
+    at.segmented_control(key="ppl_view").set_value(at.segmented_control(key="ppl_view").options[1]).run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert "Unrecognised faces" in _text(at)
+    yes = [b for b in at.button if b.label == "Mum?"]
+    assert yes, "the face is suggested as Mum"
+    yes[0].click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    s = database.SessionLocal()
+    assert s.query(database.FaceLink).filter_by(person_label="Mum").count() == 2
+    s.close()

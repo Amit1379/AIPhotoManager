@@ -86,6 +86,10 @@ and checked in the browser on a copy of a 5,456-item library.
 | Find missing files and reconnect a moved folder/drive | **New in 1.3.0** — tested |
 | Paths stored relative to library folders; relocate a folder in one step | **New in 1.4.0** — tested |
 | Automatic catalog backups with restore | **New in 1.4.0** — tested |
+| Undo for every change (multi-step) | **New in 1.5.0** — tested |
+| Face review: crops, confirm/reject, name groups, merge suggestions, unknown-face queue | **New in 1.5.0** — tested |
+| Re-read metadata from files; approximate dates labelled | **New in 1.5.0** — tested |
+| Continuous scrolling, select all results, keyboard navigation | **New in 1.5.0** — tested |
 | Face recognition, naming, merging | Yes — tested |
 | Map of geotagged photos; browse by place | Yes — tested |
 | Natural-language search, works with originals offline (via previews) | Yes — preview fallback new in 1.3.0 |
@@ -95,7 +99,7 @@ and checked in the browser on a copy of a 5,456-item library.
 | Watch folder / auto-import | Yes |
 | Local-only, private, passphrase lock | Yes — tested |
 | RAW / HEIC | With optional `rawpy` / `pillow-heif` |
-| RAW+JPEG pairing (stacks), slideshow, hierarchical keywords, saved searches | Not yet |
+| RAW+JPEG pairing (stacks), slideshow, hierarchical keywords, saved searches, shift-click range select | Not yet |
 | Backup / sync | Out of scope — keep a separate backup |
 
 Sources consulted: digiKam feature list (digikam.org/about/features),

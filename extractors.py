@@ -346,48 +346,70 @@ def _get_face_models():
     return _MTCNN, _RESNET, _FACE_DEVICE
 
 
-def _embeddings_from_pil(img):
+FACE_MIN_PROB = 0.92      # MTCNN confidence below this is usually not a face
+FACE_MIN_PX = 24          # faces smaller than this (in the analysed image) are unreliable
+
+
+def detect_faces_pil(img):
     """
-    Detect faces in a PIL image and return a list of 512-dim embeddings.
-    Returns [] if no faces found or on any error.
+    Detect faces in an upright PIL RGB image.
+    Returns [{"embedding": [512 floats], "box": [x1, y1, x2, y2] (0–1 of the
+    image size), "prob": float}], or [] when none are found or on error.
     """
     try:
         import torch
         mtcnn, resnet, device = _get_face_models()
-
         if max(img.size) > _FACE_MAX_SIDE:
             img = img.copy()
             img.thumbnail((_FACE_MAX_SIDE, _FACE_MAX_SIDE))
-
-        # MTCNN returns a batch tensor of aligned face crops (N, 3, 160, 160) or None
-        faces = mtcnn(img)
+        w, h = img.size
+        boxes, probs = mtcnn.detect(img)
+        if boxes is None:
+            return []
+        keep = [i for i, (b, p) in enumerate(zip(boxes, probs))
+                if p is not None and p >= FACE_MIN_PROB and min(b[2] - b[0], b[3] - b[1]) >= FACE_MIN_PX]
+        if not keep:
+            return []
+        boxes, probs = boxes[keep], probs[keep]
+        faces = mtcnn.extract(img, boxes, None)
         if faces is None:
             return []
-
-        # Normalise to [-1, 1] as expected by InceptionResnetV1
-        faces = faces.to(device)
-        if faces.ndim == 3:          # single face — add batch dim
+        if faces.ndim == 3:
             faces = faces.unsqueeze(0)
-        faces = (faces / 127.5) - 1.0
-
+        faces = (faces.to(device) / 127.5) - 1.0     # InceptionResnetV1 expects [-1, 1]
         with torch.no_grad():
-            embeddings = resnet(faces)          # (N, 512)
-        return embeddings.cpu().numpy().tolist()
+            embs = resnet(faces).cpu().numpy().tolist()
+        out = []
+        for e, b, p in zip(embs, boxes, probs):
+            box = [max(0.0, float(b[0]) / w), max(0.0, float(b[1]) / h),
+                   min(1.0, float(b[2]) / w), min(1.0, float(b[3]) / h)]
+            out.append({"embedding": e, "box": [round(v, 4) for v in box], "prob": round(float(p), 3)})
+        return out
     except Exception as exc:
-        log.debug("_embeddings_from_pil failed: %s", exc)
+        log.debug("detect_faces_pil failed: %s", exc)
+        return []
+
+
+def _embeddings_from_pil(img):
+    """Face embeddings only (kept for callers that do not need positions)."""
+    return [d["embedding"] for d in detect_faces_pil(img)]
+
+
+def detect_faces(image_path):
+    """Faces (embedding + position) in a still image, upright as displayed."""
+    try:
+        from PIL import ImageOps
+        with open_image(image_path) as raw:
+            img = ImageOps.exif_transpose(raw).convert('RGB')
+        return detect_faces_pil(img)
+    except Exception as exc:
+        log.debug("Face extraction failed for %s: %s", image_path, exc)
         return []
 
 
 def extract_faces_deepface(image_path):
     """Extract 512-dim face embeddings from a still image."""
-    try:
-        from PIL import ImageOps
-        with open_image(image_path) as raw:
-            img = ImageOps.exif_transpose(raw).convert('RGB')
-        return _embeddings_from_pil(img)
-    except Exception as exc:
-        log.debug("Face extraction failed for %s: %s", image_path, exc)
-        return []
+    return [d["embedding"] for d in detect_faces(image_path)]
 
 
 def grab_video_frame(video_path, fraction=0.5):
@@ -417,6 +439,26 @@ def extract_faces_deepface_video(video_path):
         if frame is not None:
             embeddings.extend(_embeddings_from_pil(frame))
     return embeddings
+
+
+def detect_faces_video(video_path):
+    """Faces in a video: 3 frames, the same person kept once per frame cluster.
+    Positions are dropped (they belong to one frame, not to the video)."""
+    found = []
+    for pct in (0.25, 0.50, 0.75):
+        frame = grab_video_frame(video_path, pct)
+        if frame is None:
+            continue
+        for d in detect_faces_pil(frame):
+            v = np.asarray(d["embedding"], dtype=np.float32)
+            v /= max(np.linalg.norm(v), 1e-12)
+            # Same face seen in another frame → keep one.
+            if any(float(v @ f["_v"]) > 0.75 for f in found):
+                continue
+            found.append({"embedding": d["embedding"], "box": None, "prob": d["prob"], "_v": v})
+    for f in found:
+        f.pop("_v")
+    return found
 
 
 def group_faces(embeddings):

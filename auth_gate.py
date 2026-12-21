@@ -94,8 +94,10 @@ def _render_gate():
 
 
 def _render_setup():
-    st.markdown("<div class='lock-sub'>Protect your library with a passphrase so others using this "
-                "computer can't browse your photos.</div>", unsafe_allow_html=True)
+    st.markdown("<div class='lock-sub'>Set a passphrase so others using this computer can't open the "
+                "library in this app. It locks the app only: your photo files and the library index on "
+                "disk are not encrypted — use BitLocker or a separate Windows account for that.</div>",
+                unsafe_allow_html=True)
     with st.container(border=True):
         with st.form("setup_form", clear_on_submit=False, border=False):
             pw1 = st.text_input("Passphrase", type="password", placeholder="At least 8 characters")
@@ -169,7 +171,8 @@ def render_security_settings():
         return
 
     st.caption(f"The app lock is on. It locks automatically after {IDLE_LOCK_SECONDS // 60} minutes "
-               "of inactivity.")
+               "of inactivity. It protects the app only — anyone who can sign in to this Windows account "
+               "can still open the photo files, the library index and its backups directly.")
     c1, c2 = st.columns(2)
     with c1.popover("Change passphrase", icon=":material/key:", width="stretch"):
         with st.form("change_pw_form", clear_on_submit=True, border=False):

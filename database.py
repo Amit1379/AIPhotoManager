@@ -53,6 +53,11 @@ class Media(Base):
     width          = Column(Integer,  nullable=True)
     height         = Column(Integer,  nullable=True)
     imported_at    = Column(DateTime, nullable=True)
+    # Where date_taken came from: exif | video | filename | folder | manual |
+    # file-time. NULL = unknown (imported before 1.4).
+    date_source    = Column(String,   nullable=True)
+    # Face scan: NULL = never, 1 = from the original, 2 = from the preview only.
+    faces_scanned  = Column(Integer,  nullable=True)
 
     faces         = relationship("FaceLink",        back_populates="media", cascade="all, delete-orphan")
     semantic_data = relationship("SemanticEmbedding", uselist=False, back_populates="media", cascade="all, delete-orphan")
@@ -68,6 +73,11 @@ class FaceLink(Base):
     # 512-d FaceNet embedding (JSON). Lets new imports be matched against
     # people already known instead of re-clustering from scratch.
     embedding_json = Column(Text,  nullable=True)
+    # Face position as [x1, y1, x2, y2], 0–1 of the upright image (NULL for
+    # videos and for faces from libraries imported before 1.4).
+    bbox           = Column(Text,    nullable=True)
+    confirmed      = Column(Integer, nullable=False, default=0)   # 1 = checked by the user
+    rejected       = Column(Text,    nullable=True)   # JSON list: people this face is NOT
 
     media = relationship("Media", back_populates="faces")
 
@@ -107,6 +117,17 @@ class AlbumMedia(Base):
 
     album = relationship("Album", back_populates="items")
     media = relationship("Media", back_populates="album_links")
+
+
+class UndoAction(Base):
+    """One reversible change: a snapshot of the rows it touched (see undo.py)."""
+    __tablename__ = 'undo_actions'
+
+    id         = Column(Integer, primary_key=True)
+    created_at = Column(DateTime, nullable=False)
+    label      = Column(String,   nullable=False)
+    payload    = Column(Text,     nullable=False)
+    undone     = Column(Integer,  nullable=False, default=0)
 
 
 class AuditLog(Base):
@@ -152,6 +173,10 @@ def init_db():
         library_roots.assign_unrooted()   # imported at the bottom of this module
     except Exception as exc:
         _log.warning("Library folder migration failed: %s", exc)
+    try:
+        metadata.classify_legacy_dates()
+    except Exception as exc:
+        _log.warning("Date source migration failed: %s", exc)
 
 
 def _migrate_schema():
@@ -174,6 +199,11 @@ def _migrate_schema():
         ("face_links", "embedding_json", "TEXT"),
         ("media", "root_id",        "INTEGER REFERENCES library_roots(id) ON DELETE SET NULL"),
         ("media", "rel_path",       "TEXT"),
+        ("face_links", "bbox",      "TEXT"),
+        ("face_links", "confirmed", "INTEGER NOT NULL DEFAULT 0"),
+        ("face_links", "rejected",  "TEXT"),
+        ("media", "date_source",    "TEXT"),
+        ("media", "faces_scanned",  "INTEGER"),
     ]
     # Performance indexes — created on existing DBs that predate index=True.
     # CREATE INDEX IF NOT EXISTS is idempotent and cheap to re-run.
@@ -248,3 +278,4 @@ def reset_database():
 
 # Library folders: registers the hook that keeps relative paths in step.
 import library_roots  # noqa: E402,F401
+import metadata  # noqa: E402,F401

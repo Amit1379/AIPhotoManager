@@ -13,9 +13,9 @@
 
 | Feature | Description |
 |---------|-------------|
-| 📅 **Date sorting** | Organise by year/month from EXIF or filename |
+| 📅 **Date sorting** | Organise by year/month from EXIF or filename; each date shows where it came from, approximate ones are marked |
 | 🔍 **Semantic search** | Find photos by description ("sunset on beach") via CLIP |
-| 👤 **Face recognition** | Auto-detect and cluster people using FaceNet |
+| 👤 **Face recognition** | Detect and group people with FaceNet; review faces, name groups, accept "same person?" suggestions and correct mistakes |
 | 📍 **GPS map** | Interactive map of all geotagged photos |
 | 🔁 **Duplicate detection** | Exact duplicates blocked on import (SHA-256); near-duplicates grouped by pHash for side-by-side review with a suggested keeper |
 | 🏷️ **Keywords & bulk edit** | Keywords, people, rating, location and album membership — one photo or a whole page at once |
@@ -26,17 +26,22 @@
 | 🎬 **Video support** | Thumbnails, date, and face extraction from video files |
 | 🗺️ **XMP sidecars** | Lightroom/digiKam-compatible rating, keywords, people, date and location; sidecars travel with moved files |
 | 🗑️ **Safe by design** | Never overwrites originals, verifies moves by hash, deletes go to the Recycle Bin |
+| ↩️ **Undo & backups** | Undo any change (Ctrl+Z), automatic catalog backups with restore, library folders that can be relocated in one step |
 | ⭐ **Favorites & ratings** | Star your best shots (0–5) and filter to favorites only |
 | 🕒 **Timeline** | Browse your library by year/month with activity charts |
 | 🛡️ **Privacy export** | Export copies with all EXIF/GPS metadata stripped before sharing |
-| 🔒 **App lock** | Passphrase-protected with brute-force lockout and idle auto-lock |
+| 🔒 **App lock** | Passphrase lock for the app, with brute-force lockout and idle auto-lock (it does not encrypt files — see below) |
 
 > All AI runs **100% locally** — CLIP, FaceNet, and face clustering never send data anywhere.
 
 ## 🔒 Security & Privacy
 
 - **Passphrase app-lock** — PBKDF2-hashed (600k iterations), constant-time verify, escalating brute-force lockout, 15-minute idle auto-lock, no reset from the lock screen.
-- **Loopback-only** — the server binds to `localhost`; never exposed to your network.
+- **Loopback-only** — the server binds to `localhost`, so it is not reachable from your network.
+  Other accounts and programs on the same computer can reach that port — that is what the lock is for.
+- **What the lock does not do** — photo files, `library.db`, previews and catalog backups are stored
+  unencrypted. Anyone who can read your Windows account's files can read them; use BitLocker
+  (or FileVault / LUKS) and a separate OS account for real protection at rest.
 - **No telemetry, no cloud** — usage stats are off; AI models load from the local cache after a one-time download.
 
 How it compares with Lightroom, digiKam, Immich and PhotoPrism: [docs/COMPARISON.md](docs/COMPARISON.md).

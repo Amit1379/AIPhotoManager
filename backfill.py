@@ -53,7 +53,6 @@ def _count_missing() -> int:
     try:
         return (
             s.query(Media)
-             .filter(Media.media_type == 'photo')
              .outerjoin(SemanticEmbedding)
              .filter(SemanticEmbedding.id.is_(None))
              .count()
@@ -62,10 +61,11 @@ def _count_missing() -> int:
         s.close()
 
 
-def _source_for(media_id, filepath):
-    """Original if readable, else the cached preview, else None."""
+def _source_for(media_id, filepath, media_type="photo"):
+    """Original if readable, else the cached preview, else None. Videos are
+    indexed from their preview frame (CLIP reads images, not video)."""
     import os
-    if filepath and os.path.exists(filepath):
+    if media_type == "photo" and filepath and os.path.exists(filepath):
         return filepath
     from config import DATA_DIR
     thumb = os.path.join(DATA_DIR, ".cache", f"thumb_{media_id}.jpg")
@@ -78,8 +78,7 @@ def _run_backfill(semantic_engine):
     added = failed = from_preview = 0
     try:
         photos = (
-            s.query(Media.id, Media.filepath)
-             .filter(Media.media_type == 'photo')
+            s.query(Media.id, Media.filepath, Media.media_type)
              .outerjoin(SemanticEmbedding)
              .filter(SemanticEmbedding.id.is_(None))
              .all()
@@ -91,7 +90,7 @@ def _run_backfill(semantic_engine):
 
         for i in range(0, total, BACKFILL_BATCH_SIZE):
             chunk = photos[i:i + BACKFILL_BATCH_SIZE]
-            batch = [(mid, p, _source_for(mid, p)) for mid, p in chunk]
+            batch = [(mid, p, _source_for(mid, p, t)) for mid, p, t in chunk]
             batch = [(mid, p, src) for mid, p, src in batch if src]
             failed += len(chunk) - len(batch)
             if batch:

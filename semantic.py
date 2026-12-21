@@ -200,6 +200,46 @@ class EmbeddingIndex:
         self._sig = sig
         log.info("Embedding index rebuilt: %d vectors.", len(self._ids))
 
+    def ranked(self, session, query_vec, generic_vec=None, allowed_ids=None):
+        """
+        Relevance that adapts to each library. CLIP scores drift from query to
+        query, so a fixed cut-off returns hundreds of weak hits for some words
+        and nothing for others. Instead each photo's score is compared with
+        its score for a generic "a photo" (what the query adds) and with the
+        rest of the library (how unusual the match is).
+        Returns (best, more): [(media_id, score)] for strong matches and for
+        weaker ones that can be shown on request.
+        """
+        with self._lock:
+            self._refresh(session)
+            if not len(self._ids) or self._mat.shape[1] != len(query_vec):
+                return [], []
+            scores = self._mat @ np.asarray(query_vec, dtype=np.float32)
+            base = self._mat @ np.asarray(generic_vec, dtype=np.float32) if generic_vec is not None else 0.0
+            ids = self._ids
+        margin = scores - base
+        if len(ids) >= 50:
+            # Median/MAD rather than mean/std: many real matches must not
+            # inflate the spread and hide each other.
+            med = float(np.median(margin))
+            mad = float(np.median(np.abs(margin - med))) * 1.4826
+            z = (margin - med) / max(mad, 1e-6)
+            strong = (z >= 3.0) & (margin >= 0.02)
+            weak = (z >= 2.0) & (margin >= 0.0) & ~strong
+        else:
+            # Too few photos to judge what is unusual: rely on the margin alone.
+            strong = margin >= 0.04
+            weak = (margin >= 0.015) & ~strong
+        if allowed_ids is not None:
+            ok = np.isin(ids, np.fromiter(allowed_ids, dtype=np.int64))
+            strong &= ok
+            weak &= ok
+        out = []
+        for mask in (strong, weak):
+            idx = np.nonzero(mask)[0]
+            out.append([(int(ids[k]), float(margin[k])) for k in idx[np.argsort(-margin[idx])]])
+        return out[0], out[1]
+
     def search(self, session, query_vec, threshold=0.0, allowed_ids=None):
         """Return [(media_id, score)] sorted by score desc, score > threshold."""
         with self._lock:

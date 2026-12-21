@@ -5,6 +5,66 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [1.5.0] — 2026-12-21
+
+Fixes from a root-cause review of the whole app: every change can be undone,
+faces can be reviewed and corrected, dates say how sure they are, and search
+adapts to each library.
+
+### Added
+- **Undo** (`undo.py`): every edit, tag, rating, album change, date shift,
+  rename (files are moved back), removal, Recycle Bin move, people rename/
+  merge, album delete, reconnect, relocate, purge and face change records a
+  snapshot first. *Undo* in the sidebar (or Ctrl+Z) reverses the latest one,
+  then the one before. Removed items come back with their previews.
+- **Face review** (People → Review, `faces.py`): face crops; check a person's
+  faces (✓ / ✗); name groups of the same face; *Same person?* suggestions for
+  groups that look alike; an *Unrecognised faces* queue with name suggestions;
+  *Not a face*. A face moved away from someone is never suggested for them
+  again, and confirmed faces count more when recognising new photos.
+- **Find faces** in photos that were never checked, in the background — from
+  the original, or from the preview when the original is missing (larger faces
+  only; rechecked from the original once it is back).
+- **Rebuild faces** from older versions, which stored names but no face
+  position or embedding. Names are kept: single-face photos anchor each
+  person, multi-face photos get the closest match, and a name no face matches
+  stays on the photo.
+- **Date sources**: each date records where it came from (camera, video, file
+  name, folder name, you). Folder-name dates from older imports (midnight on
+  the 1st) are shown as approximate, e.g. "Jul 2010 (approx.)".
+- **Refresh details from files** (Tools → Maintenance): re-read date, camera,
+  lens, GPS/place and size; a better date replaces a worse one, yours are kept.
+- **Continuous scrolling** in the Library (loads more as you scroll),
+  **Select all N results** for bulk actions, keyboard: ← / → in the viewer,
+  Ctrl+Z, / to search.
+- Videos are indexed for smart search (from their preview frame).
+
+### Changed
+- **Search relevance** adapts to each library: each photo's score is compared
+  with a generic "a photo" score and with the rest of the library (median/MAD),
+  instead of one fixed cut-off that returned 842 results for "wedding" and 489
+  for nonsense on a 4,000-photo library. Weaker matches are one click away. The
+  "Match strictness" setting is gone.
+- Face detection keeps only confident (≥ 0.92), not-tiny faces and stores
+  each face's position. Videos count each face once instead of once per frame.
+- Security wording now says plainly that the lock protects the app, not the
+  files, index or backups on disk.
+- `scanner.py` split: library operations moved to `library_ops.py` (re-exported
+  by `scanner`). `app.py` split into `ui_common.py`, `ui_people.py`,
+  `ui_tools.py`.
+
+### Fixed
+- Saving a photo in the viewer deleted every detected face whose name was not
+  in the People field (including unrecognised faces and their embeddings).
+  Removing a name now returns that face to *Unrecognised*.
+- Removing items also deleted their previews — the only copy of photos whose
+  originals are missing. Undo now keeps them.
+- Keyboard shortcuts stopped working after the first page update (the page's
+  component frame is replaced on every rerun); they are now installed in the
+  page itself.
+
+---
+
 ## [1.4.0] — 2026-12-21
 
 Storage you can trust: the library no longer breaks when folders move, and

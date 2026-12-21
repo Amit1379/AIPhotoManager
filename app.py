@@ -13,25 +13,37 @@ from datetime import datetime, date
 import altair as alt
 import pandas as pd
 import streamlit as st
-from sqlalchemy import extract, func, distinct
+from sqlalchemy import extract, func
 
 import scanner
 import backfill
 import catalog_backup
-import library_roots
+import undo
+import metadata
 import watcher as _watcher
 import auth_gate
 from app_logger import get_logger
-from config import SEMANTIC_THRESHOLD, DATA_DIR, WRITE_XMP_ON_IMPORT, WATCHER_DEBOUNCE_SECONDS
-from database import (SessionLocal, Media, FaceLink, SemanticEmbedding, AuditLog, Album,
-                      AlbumMedia, init_db, reset_database)
-from semantic import SemanticEngine, EmbeddingIndex
+from config import DATA_DIR, WRITE_XMP_ON_IMPORT, WATCHER_DEBOUNCE_SECONDS
+from database import (
+    SessionLocal, Media, FaceLink, SemanticEmbedding, AuditLog, Album, AlbumMedia, init_db, reset_database,
+)
+from semantic import EmbeddingIndex
 
 log = get_logger(__name__)
+from ui_common import (
+    _FILTER_KEYS, _backup, _cached_albums, _cached_cameras, _cached_face_labels, _cached_locations, _cached_years, _checkpoint, _clear_filters, _empty, _get_tags, _go, _header, _invalidate, _keyboard_shortcuts, _library_stats, _people_of, _placeholder, _progress, _scroll_to_top, _set_people, _set_tags, _show_image, _thumb, _validate_dir_input, _write_audit, _write_sidecar, format_size, get_semantic_engine,
+)
+from ui_people import (
+    page_people,
+)
+from ui_tools import (
+    page_tools,
+)
 
 _CACHE_DIR = os.path.join(DATA_DIR, ".cache")
 GRID_COLS = 5
 GRID_PAGE = 30
+GRID_MAX_SHOWN = 600       # beyond this the page gets slow: ask for a narrower search
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
 init_db()
@@ -81,25 +93,18 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 
-# ── Engines (cached per process) ──────────────────────────────────────
-@st.cache_resource
-def get_semantic_engine():
-    try:
-        return SemanticEngine()
-    except Exception as exc:
-        log.error("SemanticEngine failed to initialise: %s", exc)
-        return None
-
-
 sem_engine = get_semantic_engine()
-
-
 @st.cache_resource
 def get_embedding_index():
     return EmbeddingIndex()
 
 
 @st.cache_data(ttl=600, show_spinner=False, max_entries=64)
+@st.cache_resource(show_spinner=False)
+def _generic_embedding():
+    return sem_engine.get_text_embedding("a photo") if sem_engine else None
+
+
 def _text_embedding(q: str):
     return sem_engine.get_text_embedding(q) if sem_engine else None
 
@@ -114,211 +119,6 @@ def _daily_backup_once():
 
 
 _daily_backup_once()
-
-
-def _backup(reason: str):
-    """Snapshot the catalog before a bulk or destructive action."""
-    catalog_backup.safe_backup(reason)
-
-
-# ── Helpers ───────────────────────────────────────────────────────────
-def format_size(b):
-    if not b:
-        return ""
-    for unit, threshold in (("GB", 1024**3), ("MB", 1024**2), ("KB", 1024)):
-        if b >= threshold:
-            return f"{b/threshold:.2f} {unit}" if unit == "GB" else f"{b/threshold:.1f} {unit}"
-    return f"{b} B"
-
-
-def _write_audit(operation: str, detail: str):
-    s = SessionLocal()
-    try:
-        s.add(AuditLog(timestamp=datetime.now(), operation=operation, detail=detail))
-        s.commit()
-    except Exception as exc:
-        log.warning("Audit log write failed: %s", exc)
-    finally:
-        s.close()
-
-
-def _validate_dir_input(path: str, label: str):
-    if not path or not path.strip():
-        return None, f"{label} is required."
-    resolved = os.path.realpath(os.path.abspath(path.strip().strip('"')))
-    if not os.path.isdir(resolved):
-        return None, f"{label} is not an existing folder: {resolved}"
-    return resolved, None
-
-
-def _thumb(media_id):
-    return os.path.join(_CACHE_DIR, f"thumb_{media_id}.jpg")
-
-
-def _placeholder():
-    st.markdown("<div class='muted' style='aspect-ratio:1/1;display:flex;align-items:center;"
-                "justify-content:center;background:#151821;border-radius:10px'>No preview</div>",
-                unsafe_allow_html=True)
-
-
-def _show_image(media):
-    tp = _thumb(media.id)
-    try:
-        if os.path.exists(tp):
-            st.image(tp, width="stretch")
-        elif media.media_type == 'photo' and os.path.exists(media.filepath):
-            st.image(media.filepath, width="stretch")
-        else:
-            _placeholder()
-    except Exception:
-        _placeholder()
-
-
-def _get_tags(media) -> list:
-    try:
-        tags = json.loads(media.tags) if media.tags else []
-        return [str(t) for t in tags if str(t).strip()]
-    except (ValueError, TypeError):
-        return [t.strip() for t in str(media.tags).split(",") if t.strip()]
-
-
-def _set_tags(media, tags):
-    clean = list(dict.fromkeys(t.strip() for t in tags if t and t.strip()))
-    media.tags = json.dumps(clean) if clean else None
-
-
-def _people_of(media) -> list:
-    return list(dict.fromkeys(f.person_label for f in media.faces))
-
-
-def _set_people(session, media, labels):
-    """Make the photo's people exactly `labels`, keeping face embeddings for kept names."""
-    wanted = list(dict.fromkeys(l.strip() for l in labels if l.strip()))
-    for f in list(media.faces):
-        if f.person_label not in wanted:
-            session.delete(f)
-    have = {f.person_label for f in media.faces if f.person_label in wanted}
-    for lbl in wanted:
-        if lbl not in have:
-            session.add(FaceLink(media_id=media.id, person_label=lbl))
-
-
-def _write_sidecar(media):
-    return scanner.write_xmp_sidecar(
-        media.filepath, location=media.location_str, date_taken=media.date_taken,
-        description=media.description, rating=media.rating,
-        people=[p for p in _people_of(media) if p != "Unknown"], keywords=_get_tags(media),
-    )
-
-
-def _go(page, **state):
-    """Navigate to another page, optionally presetting session state."""
-    for k, v in state.items():
-        st.session_state[k] = v
-    st.session_state["nav_target"] = page
-    st.rerun()
-
-
-def _header(title, subtitle=None):
-    st.markdown(f"# {title}")
-    if subtitle:
-        st.markdown(f"<div class='page-sub'>{subtitle}</div>", unsafe_allow_html=True)
-
-
-def _empty(title, body):
-    st.markdown(f"<div class='empty'><h3>{title}</h3><p>{body}</p></div>", unsafe_allow_html=True)
-
-
-def _progress():
-    bar = st.progress(0.0)
-    txt = st.empty()
-
-    def upd(p, m):
-        bar.progress(min(float(p), 1.0))
-        txt.caption(m)
-    return bar, txt, upd
-
-
-def _scroll_to_top():
-    """Scroll the page back to the top (after changing grid page)."""
-    import streamlit.components.v1 as components
-    components.html("""<script>
-      const d = window.parent.document;
-      for (const sel of ['[data-testid="stMain"]', '[data-testid="stAppViewContainer"]', 'section.main']) {
-        const el = d.querySelector(sel); if (el) el.scrollTo({top: 0});
-      }
-      window.parent.scrollTo({top: 0});
-    </script>""", height=0)
-
-
-def _invalidate():
-    st.cache_data.clear()
-
-
-# ── Cached lookups ────────────────────────────────────────────────────
-@st.cache_data(ttl=60, show_spinner=False)
-def _cached_face_labels():
-    s = SessionLocal()
-    try:
-        return sorted(r[0] for r in s.query(FaceLink.person_label).distinct())
-    finally:
-        s.close()
-
-
-@st.cache_data(ttl=60, show_spinner=False)
-def _cached_locations():
-    s = SessionLocal()
-    try:
-        return sorted(r[0] for r in s.query(Media.location_str).distinct()
-                      if r[0] and r[0] != "Unknown_Location")
-    finally:
-        s.close()
-
-
-@st.cache_data(ttl=60, show_spinner=False)
-def _cached_cameras():
-    s = SessionLocal()
-    try:
-        return sorted(r[0] for r in s.query(Media.camera_model).distinct() if r[0])
-    finally:
-        s.close()
-
-
-@st.cache_data(ttl=60, show_spinner=False)
-def _cached_albums():
-    s = SessionLocal()
-    try:
-        return [(a.id, a.name) for a in s.query(Album).order_by(Album.name)]
-    finally:
-        s.close()
-
-
-@st.cache_data(ttl=60, show_spinner=False)
-def _cached_years():
-    s = SessionLocal()
-    try:
-        return sorted((str(int(r[0])) for r in
-                       s.query(extract('year', Media.date_taken)).distinct()
-                       .filter(Media.date_taken.isnot(None)) if r[0]), reverse=True)
-    finally:
-        s.close()
-
-
-@st.cache_data(ttl=15, show_spinner=False)
-def _library_stats():
-    s = SessionLocal()
-    try:
-        return {
-            "photos": s.query(func.count(Media.id)).filter(Media.media_type == 'photo').scalar() or 0,
-            "videos": s.query(func.count(Media.id)).filter(Media.media_type == 'video').scalar() or 0,
-            "people": s.query(func.count(distinct(FaceLink.person_label)))
-                       .filter(FaceLink.person_label != "Unknown").scalar() or 0,
-            "bytes": s.query(func.sum(Media.filesize_bytes)).scalar() or 0,
-        }
-    except Exception:
-        return {"photos": 0, "videos": 0, "people": 0, "bytes": 0}
-    finally:
-        s.close()
 
 
 # ── Photo dialog: view + edit ─────────────────────────────────────────
@@ -368,7 +168,9 @@ def _viewer(media_id: int):
                 except Exception:
                     _show_image(m)
             facts = [
-                ("Taken", m.date_taken.strftime("%d %b %Y, %H:%M") if m.date_taken else "Unknown"),
+                ("Taken", metadata.format_date(m, with_time=True) +
+                 (f" · from {metadata.SOURCE_LABEL[m.date_source]}" if m.date_source in metadata.SOURCE_LABEL
+                  else "")),
                 ("Camera", " ".join(x for x in (m.camera_make, m.camera_model) if x) or "—"),
                 ("Lens", m.lens_model or "—"),
                 ("Size", " · ".join(x for x in (f"{m.width} × {m.height}" if m.width else "",
@@ -401,6 +203,7 @@ def _viewer(media_id: int):
                                   step=60)
                 saved = st.form_submit_button("Save", type="primary", width="stretch")
             if saved:
+                undo.record(f"Edit {m.filename}", media_ids=[m.id])
                 try:
                     m.is_favorite = 1 if fav else 0
                     m.rating = int(rating)
@@ -410,6 +213,7 @@ def _viewer(media_id: int):
                         cand = datetime.combine(d, t)
                         if not (orig and orig.replace(second=0, microsecond=0) == cand):
                             m.date_taken = cand
+                            m.date_source = "manual"
                     m.location_str = loc.strip() or "Unknown_Location"
                     m.description = desc.strip() or None
                     _set_tags(m, keywords.split(","))
@@ -476,8 +280,31 @@ def _sidebar_status():
         st.caption(":material/visibility: Auto-import " + ("importing…" if ws["scanning"] else "is watching"))
 
 
+def _undo_button():
+    last = undo.last()
+    if not last:
+        return
+    when = last["when"].strftime("%H:%M") if last["when"].date() == datetime.now().date() \
+        else last["when"].strftime("%d %b")
+    if st.button(f"Undo: {last['label']}", icon=":material/undo:", key="undo_last", width="stretch",
+                 help=f"Reverses the last change ({when}). Ctrl+Z also works."):
+        ok, msg = undo.undo_last()
+        _write_audit("undo", msg)
+        _invalidate()
+        get_embedding_index.clear()
+        backfill.restart(sem_engine)        # re-index anything that came back
+        st.session_state["sel_gen"] = st.session_state.get("sel_gen", 0) + 1
+        st.session_state["flash"] = ("success" if ok else "error", msg)
+        st.rerun()
+
+
+if "flash" in st.session_state:
+    kind, text = st.session_state.pop("flash")
+    st.toast(text, icon=":material/check_circle:" if kind == "success" else ":material/error:")
+
 with st.sidebar:
     _sidebar_status()
+    _undo_button()
     if auth_gate.lock_enabled():
         if st.button("Lock", icon=":material/lock:", width="stretch"):
             auth_gate.lock_now()
@@ -486,21 +313,6 @@ with st.sidebar:
 # ══════════════════════════════════════════════════════════════════════
 # Library
 # ══════════════════════════════════════════════════════════════════════
-_FILTER_KEYS = ["f_person", "f_place", "f_year", "f_month", "f_rating", "f_camera", "f_text", "lib_album"]
-
-
-_FILTER_DEFAULTS = {"f_person": None, "f_place": None, "f_year": None, "f_month": None,
-                    "f_rating": 0, "f_camera": None, "f_text": ""}
-
-
-def _clear_filters():
-    """Reset filters by assigning defaults (popping widget keys lets the browser restore them).
-    Must run as an on_click callback or before the filter widgets are created."""
-    for k, v in _FILTER_DEFAULTS.items():
-        st.session_state[k] = v
-    st.session_state.pop("lib_album", None)
-
-
 def _library_query(session, f):
     q = session.query(Media)
     if f["kind"] == "Photos":
@@ -597,11 +409,14 @@ def _after_bulk():
     # New key generation = every checkbox starts unticked (deleting keys isn't enough:
     # the browser would send the old ticked values back).
     st.session_state["sel_gen"] = st.session_state.get("sel_gen", 0) + 1
+    st.session_state.pop("sel_all", None)
     _invalidate()
     st.rerun()
 
 
 def _bulk_apply(ids, keywords=None, person="", place="", rating=None, favorite=None):
+    what = "Tag" if (keywords or person or place) else "Rate"
+    undo.record(f"{what} {len(ids)} items", media_ids=ids)
     s = SessionLocal()
     try:
         for mid in ids:
@@ -611,7 +426,7 @@ def _bulk_apply(ids, keywords=None, person="", place="", rating=None, favorite=N
             if keywords:
                 _set_tags(m, _get_tags(m) + keywords)
             if person and person not in _people_of(m):
-                s.add(FaceLink(media_id=mid, person_label=person))
+                s.add(FaceLink(media_id=mid, person_label=person, confirmed=1))
             if place:
                 m.location_str = place
             if rating is not None:
@@ -631,6 +446,8 @@ def _bulk_apply(ids, keywords=None, person="", place="", rating=None, favorite=N
 
 
 def _bulk_album(ids, album_id, new_name):
+    undo.record(f"Add {len(ids)} items to an album", media_ids=ids,
+                created_album=new_name if album_id is None else None)
     s = SessionLocal()
     try:
         if album_id is None:
@@ -678,6 +495,7 @@ def _bulk_bar(selected_ids, album_id=None):
             if st.button("Add", type="primary", key="bulk_album_go", width="stretch"):
                 _bulk_album(selected_ids, opts.get(choice), new_name.strip())
             if album_id and st.button("Remove from this album", key="bulk_album_rm", width="stretch"):
+                undo.record(f"Remove {n} items from album", media_ids=selected_ids)
                 s = SessionLocal()
                 try:
                     s.query(AlbumMedia).filter(AlbumMedia.album_id == album_id,
@@ -695,7 +513,7 @@ def _bulk_bar(selected_ids, album_id=None):
             from datetime import timedelta
             delta = timedelta(days=days, hours=hours, minutes=mins)
             if st.button("Shift dates", type="primary", key="bulk_shift_go", width="stretch", disabled=not delta):
-                _backup("before-date-shift")
+                _checkpoint("before-date-shift", f"Shift dates of {n} items", media_ids=selected_ids)
                 k = scanner.shift_dates(selected_ids, delta)
                 _write_audit("date_shift", f"{k} items by {delta}")
                 _after_bulk()
@@ -712,19 +530,22 @@ def _bulk_bar(selected_ids, album_id=None):
                     st.caption(f"{preview['skipped']} unavailable files will be skipped.")
                 if st.button(f"Rename {len(preview['plan'])} files", type="primary", key="bulk_rename_go",
                              width="stretch", disabled=not preview["plan"]):
-                    _backup("before-rename")
+                    _checkpoint("before-rename", f"Rename {len(preview['plan'])} files",
+                                media_ids=selected_ids, moves_files=True)
                     res = scanner.rename_by_template(selected_ids, tpl, apply=True)
                     _write_audit("rename_files", f"{res['renamed']} renamed, {res['failed']} failed")
                     _after_bulk()
         with cols[6].popover("Remove", icon=":material/delete:", disabled=not n, width="stretch"):
             st.caption("Remove from the library only, or also move the files to the Recycle Bin.")
             if st.button("Remove from library", key="bulk_unindex", width="stretch"):
-                _backup("before-remove")
+                _checkpoint("before-remove", f"Remove {n} items from library",
+                            media_ids=selected_ids, keep_previews=True)
                 k = sum(scanner.delete_media_record(i, delete_file=False) for i in selected_ids)
                 _write_audit("remove_from_library", f"{k} items")
                 _after_bulk()
             if st.button("Move files to Recycle Bin", key="bulk_trash", type="primary", width="stretch"):
-                _backup("before-trash")
+                _checkpoint("before-trash", f"Move {n} files to the Recycle Bin",
+                            media_ids=selected_ids, keep_previews=True)
                 k = sum(scanner.delete_media_record(i, delete_file=True) for i in selected_ids)
                 _write_audit("trash", f"{k} files sent to Recycle Bin")
                 _after_bulk()
@@ -732,14 +553,16 @@ def _bulk_bar(selected_ids, album_id=None):
 
 def _card(m, select_mode):
     _show_image(m)
-    when = m.date_taken.strftime("%d %b %Y") if m.date_taken else "No date"
+    when = metadata.format_date(m)
     meta = ("Video · " if m.media_type == 'video' else "") + when
     if m.rating:
         meta += " · " + "★" * int(m.rating)
     if m.is_favorite:
         meta = "♥ " + meta
     c1, c2 = st.columns([5, 1], vertical_alignment="center", gap="small")
-    if select_mode:
+    if select_mode and st.session_state.get("sel_all"):
+        c1.checkbox(meta, value=True, disabled=True, key=f"selall_{m.id}")
+    elif select_mode:
         c1.checkbox(meta, key=f"{_sel_prefix()}{m.id}")
     else:
         c1.markdown(f"<div class='card-meta'>{meta}</div>", unsafe_allow_html=True)
@@ -763,14 +586,25 @@ def page_library():
                     with st.spinner("Searching…"):
                         q_emb = _text_embedding(f["query"])
                         allowed = [r[0] for r in q.with_entities(Media.id)]
-                        thr = st.session_state.get("sem_threshold", SEMANTIC_THRESHOLD)
-                        ordered_ids = [mid for mid, _ in get_embedding_index().search(s, q_emb, thr, allowed)]
+                        best, more = get_embedding_index().ranked(s, q_emb, _generic_embedding(), allowed)
+                        wide = st.session_state.get("sem_more") == f["query"]
+                        ordered_ids = [mid for mid, _ in best + (more if wide else [])]
+                        if more and not wide:
+                            st.session_state["sem_more_n"] = len(more)
+                        else:
+                            st.session_state.pop("sem_more_n", None)
                 except Exception as exc:
                     log.error("Semantic search failed: %s", exc)
                     st.error("Search failed — see the log. Showing all matches instead.")
                     ordered_ids = None
 
         total = len(ordered_ids) if ordered_ids is not None else q.count()
+        if f["query"] and st.session_state.get("sem_more_n"):
+            st.caption(f"{total:,} best matches for “{f['query']}”.")
+            if st.button(f"Show {st.session_state['sem_more_n']:,} weaker matches", icon=":material/expand_more:",
+                         key="sem_more_btn", type="tertiary"):
+                st.session_state["sem_more"] = f["query"]
+                st.rerun()
         if total == 0:
             stats = _library_stats()
             if not (stats["photos"] or stats["videos"]):
@@ -787,15 +621,15 @@ def page_library():
                 _empty("Nothing here", "No items match these filters.")
             return
 
-        pages = max(1, (total + GRID_PAGE - 1) // GRID_PAGE)
         sig = json.dumps({k: v for k, v in f.items() if k != "select"}, default=str)
-        if st.session_state.get("lib_sig") != sig:      # filters changed → back to page 1
+        if st.session_state.get("lib_sig") != sig:      # filters changed → start at the top
             st.session_state["lib_sig"] = sig
-            st.session_state["lib_page"] = 0
-        pg = min(st.session_state.get("lib_page", 0), pages - 1)
+            st.session_state["lib_shown"] = GRID_PAGE
+            st.session_state.pop("sel_all", None)
+        shown = min(st.session_state.get("lib_shown", GRID_PAGE), total)
 
         if ordered_ids is not None:
-            ids = ordered_ids[pg * GRID_PAGE:(pg + 1) * GRID_PAGE]
+            ids = ordered_ids[:shown]
             by_id = {m.id: m for m in s.query(Media).filter(Media.id.in_(ids))} if ids else {}
             items = [by_id[i] for i in ids if i in by_id]
         else:
@@ -806,7 +640,7 @@ def page_library():
                 "Name": (Media.filename.asc(),),
                 "Recently added": (Media.id.desc(),),
             }[f["sort"]]
-            items = q.order_by(*order).offset(pg * GRID_PAGE).limit(GRID_PAGE).all()
+            items = q.order_by(*order).limit(shown).all()
 
         if st.session_state.pop("lib_scroll_top", False):
             _scroll_to_top()
@@ -817,7 +651,22 @@ def page_library():
         st.session_state["viewer_ids"] = [m.id for m in items]
         if f["select"]:
             pre = _sel_prefix()
-            selected = [int(k[len(pre):]) for k, v in st.session_state.items() if str(k).startswith(pre) and v]
+            if st.session_state.get("sel_all"):
+                selected = ordered_ids if ordered_ids is not None else [r[0] for r in q.with_entities(Media.id)]
+            else:
+                selected = [int(k[len(pre):]) for k, v in st.session_state.items()
+                            if str(k).startswith(pre) and v]
+            a1, a2, _ = st.columns([1.4, 1.2, 5])
+            if not st.session_state.get("sel_all"):
+                if a1.button(f"Select all {total:,}", icon=":material/select_all:", key="sel_all_btn",
+                             type="tertiary"):
+                    st.session_state["sel_all"] = True
+                    st.rerun()
+            if (selected or st.session_state.get("sel_all")) and a2.button(
+                    "Clear selection", icon=":material/deselect:", key="sel_clear_btn", type="tertiary"):
+                st.session_state.pop("sel_all", None)
+                st.session_state["sel_gen"] = st.session_state.get("sel_gen", 0) + 1
+                st.rerun()
             _bulk_bar(selected, f["album"])
 
         # Group by month when browsing chronologically, like Photos apps do.
@@ -837,83 +686,23 @@ def page_library():
                     with col:
                         _card(m, f["select"])
 
-        if pages > 1:
+        if shown < total:
             st.write("")
-            _, a, mid, b, _ = st.columns([4, 1, 1.2, 1, 4], vertical_alignment="center")
-            if a.button("", icon=":material/chevron_left:", disabled=pg == 0, key="lib_prev", width="stretch"):
-                st.session_state["lib_page"] = pg - 1
-                st.session_state["lib_scroll_top"] = True
+            _, mid, _ = st.columns([3, 2, 3])
+            if shown >= GRID_MAX_SHOWN:
+                mid.caption(f"Showing the first {shown:,} of {total:,}. Narrow the results with search or "
+                            "filters to see the rest.")
+            elif mid.button(f"Show more · {total - shown:,} left", key="lib_more", width="stretch",
+                            icon=":material/expand_more:"):
+                st.session_state["lib_shown"] = shown + GRID_PAGE * 2
                 st.rerun()
-            mid.markdown(f"<div class='muted' style='text-align:center'>{pg + 1} of {pages}</div>",
-                         unsafe_allow_html=True)
-            if b.button("", icon=":material/chevron_right:", disabled=pg >= pages - 1, key="lib_next",
-                        width="stretch"):
-                st.session_state["lib_page"] = pg + 1
-                st.session_state["lib_scroll_top"] = True
-                st.rerun()
+        if total > GRID_PAGE and shown > GRID_PAGE:
+            _, mid, _ = st.columns([3, 2, 3])
+            if mid.button("Back to top", key="lib_top", type="tertiary", icon=":material/arrow_upward:",
+                          width="stretch"):
+                _scroll_to_top()
     finally:
         s.close()
-
-
-# ══════════════════════════════════════════════════════════════════════
-# People
-# ══════════════════════════════════════════════════════════════════════
-@st.cache_data(ttl=60, show_spinner=False)
-def _people_summary():
-    s = SessionLocal()
-    try:
-        rows = (s.query(FaceLink.person_label, func.count(distinct(FaceLink.media_id)), func.max(FaceLink.media_id))
-                .filter(FaceLink.person_label != "Unknown")
-                .group_by(FaceLink.person_label)
-                .order_by(func.count(distinct(FaceLink.media_id)).desc()).all())
-        unknown = (s.query(func.count(distinct(FaceLink.media_id)))
-                   .filter(FaceLink.person_label == "Unknown").scalar())
-        return [(l, int(n), int(cover)) for l, n, cover in rows], int(unknown or 0)
-    finally:
-        s.close()
-
-
-def page_people():
-    _header("People", "Faces are recognised on this computer. Name someone once and new photos of them "
-                      "are labelled automatically.")
-    people, unknown = _people_summary()
-    if not people:
-        _empty("No people yet", "Import photos with face recognition turned on.")
-        return
-
-    with st.expander("Rename or merge people", icon=":material/edit:"):
-        labels = [p[0] for p in people]
-        c1, c2, c3 = st.columns([2, 2, 1], vertical_alignment="bottom")
-        old = c1.selectbox("Person", labels, key="ppl_old")
-        new = c2.text_input("New name", key="ppl_new", placeholder="e.g. Mom")
-        if c3.button("Save", type="primary", width="stretch", disabled=not new.strip(), key="ppl_save"):
-            _backup("before-people-rename")
-            n = scanner.merge_person_labels(old, new.strip())
-            _write_audit("rename", f"{old!r} → {new.strip()!r} ({n} faces)")
-            _invalidate()
-            st.rerun()
-        if new.strip() in labels and new.strip() != old:
-            st.caption(f"“{new.strip()}” already exists — saving merges both into one person.")
-
-    unnamed = sum(1 for p in people if p[0].startswith("Person_"))
-    st.markdown(f"<div class='muted' style='margin:.4rem 0 1rem'>{len(people)} people"
-                f"{f' · {unnamed} unnamed' if unnamed else ''}"
-                f"{f' · {unknown} photos with unrecognised faces' if unknown else ''}</div>",
-                unsafe_allow_html=True)
-    cols_n = 6
-    for row in range(0, len(people), cols_n):
-        cols = st.columns(cols_n, gap="small")
-        for col, (label, n, cover) in zip(cols, people[row:row + cols_n]):
-            with col:
-                if os.path.exists(_thumb(cover)):
-                    st.image(_thumb(cover), width="stretch")
-                else:
-                    _placeholder()
-                st.markdown(f"<div class='card-title'>{label}</div><div class='card-meta'>{n} photos</div>",
-                            unsafe_allow_html=True)
-                if st.button("View photos", key=f"ppl_{label}", type="tertiary"):
-                    _clear_filters()
-                    _go("Library", f_person=label)
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -960,7 +749,7 @@ def _album_actions(aid, name):
     st.divider()
     if st.button("Delete album", key=f"alb_del_{aid}", icon=":material/delete:", width="stretch",
                  help="Photos stay in your library"):
-        _backup("before-album-delete")
+        _checkpoint("before-album-delete", f"Delete album {name}", album_ids=[aid])
         s = SessionLocal()
         try:
             s.query(Album).filter_by(id=aid).delete()
@@ -1097,7 +886,7 @@ def page_import():
                            "verified, then removed.")
         with st.expander("Advanced options"):
             a1, a2 = st.columns(2)
-            faces = a1.checkbox("Recognise faces", value=True, key="imp_faces")
+            want_faces = a1.checkbox("Recognise faces", value=True, key="imp_faces")
             semantic = a1.checkbox("Index for smart search", value=True, key="imp_sem")
             dedupe = a1.checkbox("Skip exact duplicates", value=True, key="imp_dedupe")
             xmp = a2.checkbox("Write XMP sidecars", value=WRITE_XMP_ON_IMPORT, key="imp_xmp")
@@ -1114,7 +903,7 @@ def page_import():
                 if not dest.strip():
                     st.error("Choose a destination folder, or turn off organising.")
                     return
-                if "People" in sort_by and not faces:
+                if "People" in sort_by and not want_faces:
                     st.error("Organising by people needs face recognition (Advanced options).")
                     return
                 dest_ok = os.path.realpath(os.path.abspath(dest.strip().strip('"')))
@@ -1122,7 +911,7 @@ def page_import():
             res = scanner.scan_directory(
                 src_ok, dest_dir=dest_ok,
                 do_date="Date" in sort_by, do_location="Place" in sort_by,
-                do_faces=faces, face_folders="People" in sort_by, action=action,
+                do_faces=want_faces, face_folders="People" in sort_by, action=action,
                 recovery_mode=recovery, deduplicate=dedupe, process_semantic=semantic,
                 semantic_engine=sem_engine, progress_callback=upd, deep_scan=deep, write_xmp=xmp,
             )
@@ -1240,260 +1029,6 @@ def page_insights():
 
 
 # ══════════════════════════════════════════════════════════════════════
-# Tools
-# ══════════════════════════════════════════════════════════════════════
-def _tool_duplicates():
-    c1, c2 = st.columns([3, 1], vertical_alignment="bottom")
-    thr = c2.slider("Similarity", 1, 20, value=8, key="dup_threshold",
-                    help="Lower finds only near-identical photos; higher also finds similar shots.")
-    if c1.button("Find duplicates", type="primary", icon=":material/search:"):
-        with st.spinner("Comparing photos…"):
-            st.session_state["dup_groups"] = scanner.find_duplicate_groups(threshold=thr)
-            st.session_state["dup_group_idx"] = 0
-    groups = st.session_state.get("dup_groups")
-    if groups is None:
-        st.caption("Exact copies are already skipped on import. This finds photos that look the same — "
-                   "resized, re-saved or burst shots.")
-        return
-    if not groups:
-        st.success("No duplicates found.")
-        return
-    gi = min(st.session_state.get("dup_group_idx", 0), len(groups) - 1)
-    group = groups[gi]
-    n1, n2, n3 = st.columns([1, 3, 1], vertical_alignment="center")
-    if n1.button("Previous", icon=":material/chevron_left:", disabled=gi == 0, width="stretch"):
-        st.session_state["dup_group_idx"] = gi - 1
-        st.rerun()
-    n2.markdown(f"<div class='muted' style='text-align:center'>Group {gi + 1} of {len(groups)} · "
-                f"{len(group)} photos</div>", unsafe_allow_html=True)
-    if n3.button("Next", icon=":material/chevron_right:", disabled=gi >= len(groups) - 1, width="stretch"):
-        st.session_state["dup_group_idx"] = gi + 1
-        st.rerun()
-    trash = st.toggle("Move removed files to the Recycle Bin", key="dup_trash_files")
-    cols = st.columns(min(len(group), 4), gap="medium")
-    for ci, item in enumerate(group[:4]):
-        with cols[ci].container(border=True):
-            tp = _thumb(item["id"])
-            if os.path.exists(tp):
-                st.image(tp, width="stretch")
-            badge = "<span style='color:#34d399'>Best · </span>" if ci == 0 else ""
-            when = item["date"].strftime("%d %b %Y %H:%M") if item["date"] else "No date"
-            st.markdown(f"<div class='card-title'>{badge}{item['filename']}</div>"
-                        f"<div class='card-meta'>{when} · {format_size(item['size'])}"
-                        f"{' · identical' if item.get('exact') else ''}</div>", unsafe_allow_html=True)
-            st.caption(item["filepath"])
-            if st.button("Remove", key=f"dup_del_{item['id']}_{gi}", icon=":material/delete:", width="stretch"):
-                _backup("before-duplicate-remove")
-                if scanner.delete_media_record(item["id"], delete_file=trash):
-                    _write_audit("duplicate_remove", f"{item['filepath']} trashed={trash}")
-                    st.session_state["dup_groups"] = scanner.find_duplicate_groups(thr)
-                    _invalidate()
-                    st.rerun()
-                else:
-                    st.error("Could not remove — see the log.")
-    if len(group) > 4:
-        st.caption(f"+ {len(group) - 4} more in this group")
-
-
-def _library_folders_ui():
-    folders = library_roots.summary()
-    with st.container(border=True):
-        st.markdown("**Library folders**")
-        if not folders:
-            st.caption("Folders appear here after your first import.")
-            return
-        st.caption("Your photos are stored relative to these folders. If you move one, or a drive gets a "
-                   "different letter, change its location here — everything inside reconnects at once.")
-        for f in folders:
-            c1, c2, c3 = st.columns([6, 1.6, 1.6], vertical_alignment="center")
-            if f["id"] is None:
-                c1.markdown(f"<span class='muted'>{f['path']}</span>", unsafe_allow_html=True)
-                c2.markdown(f"<span class='muted'>{f['count']:,} items</span>", unsafe_allow_html=True)
-                continue
-            status = ("<span style='color:#34d399'>● Available</span>" if f["online"]
-                      else "<span style='color:#f87171'>● Not found</span>")
-            c1.markdown(f"`{f['path']}`", unsafe_allow_html=False)
-            c2.markdown(f"{status}<br><span class='muted'>{f['count']:,} items</span>", unsafe_allow_html=True)
-            with c3.popover("Change location", icon=":material/drive_file_move:", width="stretch"):
-                new = st.text_input("New location", key=f"root_new_{f['id']}", placeholder="D:\\Photos")
-                if st.button("Check", key=f"root_check_{f['id']}", width="stretch"):
-                    st.session_state[f"root_res_{f['id']}"] = library_roots.relocate(f["id"], new, apply=False)
-                res = st.session_state.get(f"root_res_{f['id']}")
-                if res:
-                    if "error" in res:
-                        st.error(res["error"])
-                    else:
-                        msg = f"{res['found']:,} of {res['total']:,} files are at the new location."
-                        (st.success if res["found"] == res["total"] else st.warning)(msg)
-                        if res["found"] and st.button("Use this location", type="primary",
-                                                      key=f"root_apply_{f['id']}", width="stretch"):
-                            _backup("before-relocate")
-                            done = library_roots.relocate(f["id"], res["new"], apply=True)
-                            if "error" in done:
-                                st.error(done["error"])
-                            else:
-                                _write_audit("relocate", f"{done['old']} → {done['new']}")
-                                for k in ("hc_missing", "hc_ran", f"root_res_{f['id']}"):
-                                    st.session_state.pop(k, None)
-                                _invalidate()
-                                st.rerun()
-
-
-def _tool_health():
-    _library_folders_ui()
-    st.caption("Check that every item in the library still exists on disk.")
-    if st.button("Run check", type="primary", icon=":material/health_and_safety:"):
-        bar, txt, upd = _progress()
-        st.session_state["hc_missing"] = scanner.check_library_health(upd)
-        st.session_state["hc_ran"] = True
-        bar.empty()
-        txt.empty()
-    missing = st.session_state.get("hc_missing")
-    if st.session_state.get("hc_ran") and not missing:
-        st.success("All files are present.")
-    if missing:
-        st.warning(f"{len(missing):,} items point to files that no longer exist (moved, renamed or deleted).")
-        _relink_ui(missing)
-        st.dataframe(pd.DataFrame(missing)[["filename", "filepath"]], hide_index=True, width="stretch", height=260)
-        if st.button("Remove these from the library", icon=":material/delete_sweep:"):
-            _backup("before-purge")
-            n = scanner.purge_missing_records([m["id"] for m in missing])
-            _write_audit("purge", f"Removed {n} missing-file records.")
-            st.session_state.pop("hc_missing", None)
-            _invalidate()
-            st.success(f"Removed {n:,} items.")
-
-
-def _relink_ui(missing):
-    with st.container(border=True):
-        st.markdown("**Reconnect moved files**")
-        st.caption("If you moved or copied your photos to another folder or drive, point to where they are "
-                   "now. Files are matched by their position in the folder, or by name and size. Nothing is "
-                   "moved or changed on disk.")
-        if "relink_old" not in st.session_state:
-            st.session_state["relink_old"] = scanner.suggest_missing_root([m["filepath"] for m in missing])
-        old = st.text_input("Old folder (where the library expects them)", key="relink_old")
-        new = st.text_input("New folder (where they are now)", key="relink_new",
-                            placeholder="D:\\Photos", icon=":material/folder_open:")
-        c1, c2 = st.columns(2)
-        if c1.button("Preview", icon=":material/preview:", key="relink_preview", width="stretch"):
-            folder, err = _validate_dir_input(new, "New folder")
-            if err:
-                st.error(err)
-            else:
-                bar, txt, upd = _progress()
-                st.session_state["relink_res"] = (folder, scanner.relink_missing(old, folder, apply=False,
-                                                                                 progress_callback=upd))
-                bar.empty()
-                txt.empty()
-        res = st.session_state.get("relink_res")
-        if res:
-            folder, r = res
-            if "error" in r:
-                st.error(r["error"])
-            elif not r["matched"]:
-                st.info("No missing files were found in that folder.")
-            else:
-                st.success(f"Found {r['matched']:,} of {r['missing']:,} missing files"
-                           + (f" ({r['ambiguous']} have several possible matches and are skipped)"
-                              if r["ambiguous"] else "") + ".")
-                for o, n in r["samples"]:
-                    st.caption(f"{o}  →  {n}")
-                if c2.button(f"Reconnect {r['matched']:,} files", type="primary", key="relink_apply",
-                             icon=":material/link:", width="stretch"):
-                    _backup("before-reconnect")
-                    done = scanner.relink_missing(old, folder, apply=True)
-                    _write_audit("relink", f"{done['matched']} items → {folder}")
-                    for k in ("relink_res", "hc_missing", "hc_ran"):
-                        st.session_state.pop(k, None)
-                    _invalidate()
-                    st.success(f"Reconnected {done['matched']:,} files. Run the check again to see what is left.")
-
-
-def _tool_privacy():
-    st.caption("Export copies with location, camera and time data removed. Originals are untouched; videos "
-               "are skipped because their location data can't be removed.")
-    scope = st.segmented_control("What", ["Favorites", "All photos"], default="Favorites", key="priv_scope") \
-        or "Favorites"
-    s = SessionLocal()
-    try:
-        q = s.query(Media.id).filter(Media.media_type == "photo")
-        if scope == "Favorites":
-            q = q.filter(Media.is_favorite == 1)
-        ids = [r[0] for r in q]
-    finally:
-        s.close()
-    dest = st.text_input(f"Export {len(ids):,} photos to", key="priv_dest",
-                         placeholder="C:\\Users\\Name\\SafeToShare")
-    if st.button("Export", type="primary", icon=":material/shield:", disabled=not ids):
-        folder, err = _validate_dir_input(dest, "Folder")
-        if err:
-            st.error(err)
-            return
-        bar, txt, upd = _progress()
-        res = scanner.export_privacy_copies(ids, folder, progress_callback=upd)
-        bar.empty()
-        txt.empty()
-        _write_audit("privacy_export", f"{res['stripped']} stripped to {res['dest']}")
-        msg = f"Exported {res['stripped']:,} photos without metadata to {res['dest']}."
-        (st.warning if res["failed"] else st.success)(
-            msg + (f" {res['failed']} could not be processed and were not exported." if res["failed"] else ""))
-
-
-def _tool_maintenance():
-    with st.container(border=True):
-        st.markdown("**Previews**")
-        st.caption("Regenerate every thumbnail, e.g. after files were edited elsewhere.")
-        if st.button("Rebuild previews", icon=":material/refresh:"):
-            bar, txt, upd = _progress()
-            n = scanner.rebuild_all_thumbnails(upd)
-            bar.empty()
-            txt.empty()
-            _write_audit("maintenance", f"Rebuilt {n} thumbnails.")
-            st.success(f"Rebuilt {n:,} previews.")
-    with st.container(border=True):
-        st.markdown("**Database cleanup**")
-        st.caption("Remove leftover search and face records that no longer belong to any item.")
-        if st.button("Clean up", icon=":material/cleaning_services:"):
-            _backup("before-cleanup")
-            e, f = scanner.cleanup_orphaned_records()
-            _write_audit("maintenance", f"Orphan cleanup: {e} emb, {f} faces removed.")
-            st.success("Nothing to clean." if e + f == 0 else f"Removed {e + f:,} leftover records.")
-    with st.container(border=True):
-        st.markdown("**Smart search index**")
-        bf = backfill.get_state()
-        s = SessionLocal()
-        try:
-            missing = (s.query(func.count(Media.id)).filter(Media.media_type == 'photo')
-                       .outerjoin(SemanticEmbedding).filter(SemanticEmbedding.id.is_(None)).scalar() or 0)
-        finally:
-            s.close()
-        if bf.get("running"):
-            st.progress(bf["done"] / bf["total"] if bf["total"] else 0,
-                        text=f"Indexing {bf['done']}/{bf['total']}…")
-        else:
-            if missing:
-                st.caption(f"{missing:,} photos are not searchable yet. Photos whose original is "
-                           "unavailable are indexed from their preview.")
-            else:
-                st.caption("Every photo is searchable.")
-            if bf.get("finished") and bf.get("total"):
-                st.caption(f"Last run: {bf['added']:,} indexed ({bf.get('from_preview', 0):,} from previews), "
-                           f"{bf['failed']:,} with neither original nor preview.")
-            if st.button("Index now", icon=":material/manage_search:", disabled=not missing or sem_engine is None):
-                backfill.restart(sem_engine)
-                st.rerun()
-
-
-def page_tools():
-    _header("Tools", "Keep your library tidy and share photos safely.")
-    tool = st.segmented_control("Tool", ["Duplicates", "Library health", "Share safely", "Maintenance"],
-                                default="Duplicates", key="tool_sel", label_visibility="collapsed") or "Duplicates"
-    {"Duplicates": _tool_duplicates, "Library health": _tool_health,
-     "Share safely": _tool_privacy, "Maintenance": _tool_maintenance}[tool]()
-
-
-# ══════════════════════════════════════════════════════════════════════
 # Settings
 # ══════════════════════════════════════════════════════════════════════
 def _backups_ui():
@@ -1541,12 +1076,6 @@ def page_settings():
         st.markdown("**Security**")
         auth_gate.render_security_settings()
     with st.container(border=True):
-        st.markdown("**Search**")
-        if "sem_threshold" not in st.session_state:
-            st.session_state["sem_threshold"] = SEMANTIC_THRESHOLD
-        st.slider("Match strictness", 0.10, 0.50, step=0.01, key="sem_threshold",
-                  help="Lower shows more (looser) results; higher shows fewer, closer matches.")
-    with st.container(border=True):
         st.markdown("**Catalog backups**")
         _backups_ui()
     with st.container(border=True):
@@ -1565,7 +1094,8 @@ def page_settings():
     with st.container(border=True):
         st.markdown("**Reset library**")
         st.caption("Deletes the library index (tags, ratings, albums, people) and previews. "
-                   "Your photo files are not touched. This cannot be undone.")
+                   "Your photo files are not touched. A catalog backup is made first, so the index can be "
+                   "restored from Catalog backups above; previews are rebuilt from the files.")
         word = st.text_input("Type RESET to confirm", key="confirm_reset_word")
         if st.button("Reset library", icon=":material/warning:", disabled=word != "RESET"):
             _backup("before-reset")
@@ -1586,3 +1116,4 @@ def page_settings():
     "Library": page_library, "People": page_people, "Albums": page_albums, "Places": page_places,
     "Import": page_import, "Insights": page_insights, "Tools": page_tools, "Settings": page_settings,
 }[page]()
+_keyboard_shortcuts()
