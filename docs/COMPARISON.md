@@ -84,6 +84,8 @@ and checked in the browser on a copy of a 5,456-item library.
 | Batch date/time correction (wrong camera clock or time zone) | **New in 1.3.0** — tested |
 | Batch rename from a pattern ({date}_{time}_{name} …) with preview | **New in 1.3.0** — tested |
 | Find missing files and reconnect a moved folder/drive | **New in 1.3.0** — tested |
+| Paths stored relative to library folders; relocate a folder in one step | **New in 1.4.0** — tested |
+| Automatic catalog backups with restore | **New in 1.4.0** — tested |
 | Face recognition, naming, merging | Yes — tested |
 | Map of geotagged photos; browse by place | Yes — tested |
 | Natural-language search, works with originals offline (via previews) | Yes — preview fallback new in 1.3.0 |

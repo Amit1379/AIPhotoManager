@@ -5,6 +5,35 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [1.4.0] — 2026-12-21
+
+Storage you can trust: the library no longer breaks when folders move, and
+the catalog is backed up automatically.
+
+### Added
+- **Library folders.** Every photo is stored relative to a top-level library
+  folder (the import folder, or the destination when organising). If a folder
+  is moved or a drive changes letter, *Tools → Library health → Library
+  folders → Change location* reconnects everything inside it in one step. It
+  checks first how many files are at the new place, and refuses if more files
+  are still at the old place than at the new one.
+- Nested imports merge into one library folder; existing libraries are
+  migrated automatically on first start (grouped by their common parent).
+- **Automatic catalog backups** (`catalog_backup.py`): daily, before every
+  bulk or destructive action (remove, Recycle Bin, rename, date shift,
+  relocate, reconnect, purge, reset, album delete, people merge, cleanup) and
+  before a schema upgrade. The newest 20 are kept in `<data dir>/backups`.
+  Settings → Catalog backups: back up now, download the latest, restore (the
+  current state is backed up first, so a restore can be undone). Backups leave
+  out smart-search vectors, which are rebuilt after a restore (≈2.5 MB instead
+  of ≈50 MB for a 5,000-photo library).
+
+### Fixed
+- SQLite connections used for backups are closed explicitly (`with
+  sqlite3.connect()` does not close them, which locked files on Windows).
+
+---
+
 ## [1.3.0] — 2026-12-21
 
 ### Changed — redesigned interface

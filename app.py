@@ -17,6 +17,8 @@ from sqlalchemy import extract, func, distinct
 
 import scanner
 import backfill
+import catalog_backup
+import library_roots
 import watcher as _watcher
 import auth_gate
 from app_logger import get_logger
@@ -103,6 +105,20 @@ def _text_embedding(q: str):
 
 
 backfill.ensure_started(sem_engine)
+
+
+@st.cache_resource
+def _daily_backup_once():
+    """One catalog backup per day, made when the app starts."""
+    return catalog_backup.daily_backup()
+
+
+_daily_backup_once()
+
+
+def _backup(reason: str):
+    """Snapshot the catalog before a bulk or destructive action."""
+    catalog_backup.safe_backup(reason)
 
 
 # ── Helpers ───────────────────────────────────────────────────────────
@@ -679,6 +695,7 @@ def _bulk_bar(selected_ids, album_id=None):
             from datetime import timedelta
             delta = timedelta(days=days, hours=hours, minutes=mins)
             if st.button("Shift dates", type="primary", key="bulk_shift_go", width="stretch", disabled=not delta):
+                _backup("before-date-shift")
                 k = scanner.shift_dates(selected_ids, delta)
                 _write_audit("date_shift", f"{k} items by {delta}")
                 _after_bulk()
@@ -695,16 +712,19 @@ def _bulk_bar(selected_ids, album_id=None):
                     st.caption(f"{preview['skipped']} unavailable files will be skipped.")
                 if st.button(f"Rename {len(preview['plan'])} files", type="primary", key="bulk_rename_go",
                              width="stretch", disabled=not preview["plan"]):
+                    _backup("before-rename")
                     res = scanner.rename_by_template(selected_ids, tpl, apply=True)
                     _write_audit("rename_files", f"{res['renamed']} renamed, {res['failed']} failed")
                     _after_bulk()
         with cols[6].popover("Remove", icon=":material/delete:", disabled=not n, width="stretch"):
             st.caption("Remove from the library only, or also move the files to the Recycle Bin.")
             if st.button("Remove from library", key="bulk_unindex", width="stretch"):
+                _backup("before-remove")
                 k = sum(scanner.delete_media_record(i, delete_file=False) for i in selected_ids)
                 _write_audit("remove_from_library", f"{k} items")
                 _after_bulk()
             if st.button("Move files to Recycle Bin", key="bulk_trash", type="primary", width="stretch"):
+                _backup("before-trash")
                 k = sum(scanner.delete_media_record(i, delete_file=True) for i in selected_ids)
                 _write_audit("trash", f"{k} files sent to Recycle Bin")
                 _after_bulk()
@@ -867,6 +887,7 @@ def page_people():
         old = c1.selectbox("Person", labels, key="ppl_old")
         new = c2.text_input("New name", key="ppl_new", placeholder="e.g. Mom")
         if c3.button("Save", type="primary", width="stretch", disabled=not new.strip(), key="ppl_save"):
+            _backup("before-people-rename")
             n = scanner.merge_person_labels(old, new.strip())
             _write_audit("rename", f"{old!r} → {new.strip()!r} ({n} faces)")
             _invalidate()
@@ -939,6 +960,7 @@ def _album_actions(aid, name):
     st.divider()
     if st.button("Delete album", key=f"alb_del_{aid}", icon=":material/delete:", width="stretch",
                  help="Photos stay in your library"):
+        _backup("before-album-delete")
         s = SessionLocal()
         try:
             s.query(Album).filter_by(id=aid).delete()
@@ -1261,6 +1283,7 @@ def _tool_duplicates():
                         f"{' · identical' if item.get('exact') else ''}</div>", unsafe_allow_html=True)
             st.caption(item["filepath"])
             if st.button("Remove", key=f"dup_del_{item['id']}_{gi}", icon=":material/delete:", width="stretch"):
+                _backup("before-duplicate-remove")
                 if scanner.delete_media_record(item["id"], delete_file=trash):
                     _write_audit("duplicate_remove", f"{item['filepath']} trashed={trash}")
                     st.session_state["dup_groups"] = scanner.find_duplicate_groups(thr)
@@ -1272,7 +1295,52 @@ def _tool_duplicates():
         st.caption(f"+ {len(group) - 4} more in this group")
 
 
+def _library_folders_ui():
+    folders = library_roots.summary()
+    with st.container(border=True):
+        st.markdown("**Library folders**")
+        if not folders:
+            st.caption("Folders appear here after your first import.")
+            return
+        st.caption("Your photos are stored relative to these folders. If you move one, or a drive gets a "
+                   "different letter, change its location here — everything inside reconnects at once.")
+        for f in folders:
+            c1, c2, c3 = st.columns([6, 1.6, 1.6], vertical_alignment="center")
+            if f["id"] is None:
+                c1.markdown(f"<span class='muted'>{f['path']}</span>", unsafe_allow_html=True)
+                c2.markdown(f"<span class='muted'>{f['count']:,} items</span>", unsafe_allow_html=True)
+                continue
+            status = ("<span style='color:#34d399'>● Available</span>" if f["online"]
+                      else "<span style='color:#f87171'>● Not found</span>")
+            c1.markdown(f"`{f['path']}`", unsafe_allow_html=False)
+            c2.markdown(f"{status}<br><span class='muted'>{f['count']:,} items</span>", unsafe_allow_html=True)
+            with c3.popover("Change location", icon=":material/drive_file_move:", width="stretch"):
+                new = st.text_input("New location", key=f"root_new_{f['id']}", placeholder="D:\\Photos")
+                if st.button("Check", key=f"root_check_{f['id']}", width="stretch"):
+                    st.session_state[f"root_res_{f['id']}"] = library_roots.relocate(f["id"], new, apply=False)
+                res = st.session_state.get(f"root_res_{f['id']}")
+                if res:
+                    if "error" in res:
+                        st.error(res["error"])
+                    else:
+                        msg = f"{res['found']:,} of {res['total']:,} files are at the new location."
+                        (st.success if res["found"] == res["total"] else st.warning)(msg)
+                        if res["found"] and st.button("Use this location", type="primary",
+                                                      key=f"root_apply_{f['id']}", width="stretch"):
+                            _backup("before-relocate")
+                            done = library_roots.relocate(f["id"], res["new"], apply=True)
+                            if "error" in done:
+                                st.error(done["error"])
+                            else:
+                                _write_audit("relocate", f"{done['old']} → {done['new']}")
+                                for k in ("hc_missing", "hc_ran", f"root_res_{f['id']}"):
+                                    st.session_state.pop(k, None)
+                                _invalidate()
+                                st.rerun()
+
+
 def _tool_health():
+    _library_folders_ui()
     st.caption("Check that every item in the library still exists on disk.")
     if st.button("Run check", type="primary", icon=":material/health_and_safety:"):
         bar, txt, upd = _progress()
@@ -1288,6 +1356,7 @@ def _tool_health():
         _relink_ui(missing)
         st.dataframe(pd.DataFrame(missing)[["filename", "filepath"]], hide_index=True, width="stretch", height=260)
         if st.button("Remove these from the library", icon=":material/delete_sweep:"):
+            _backup("before-purge")
             n = scanner.purge_missing_records([m["id"] for m in missing])
             _write_audit("purge", f"Removed {n} missing-file records.")
             st.session_state.pop("hc_missing", None)
@@ -1332,6 +1401,7 @@ def _relink_ui(missing):
                     st.caption(f"{o}  →  {n}")
                 if c2.button(f"Reconnect {r['matched']:,} files", type="primary", key="relink_apply",
                              icon=":material/link:", width="stretch"):
+                    _backup("before-reconnect")
                     done = scanner.relink_missing(old, folder, apply=True)
                     _write_audit("relink", f"{done['matched']} items → {folder}")
                     for k in ("relink_res", "hc_missing", "hc_ran"):
@@ -1385,6 +1455,7 @@ def _tool_maintenance():
         st.markdown("**Database cleanup**")
         st.caption("Remove leftover search and face records that no longer belong to any item.")
         if st.button("Clean up", icon=":material/cleaning_services:"):
+            _backup("before-cleanup")
             e, f = scanner.cleanup_orphaned_records()
             _write_audit("maintenance", f"Orphan cleanup: {e} emb, {f} faces removed.")
             st.success("Nothing to clean." if e + f == 0 else f"Removed {e + f:,} leftover records.")
@@ -1425,6 +1496,45 @@ def page_tools():
 # ══════════════════════════════════════════════════════════════════════
 # Settings
 # ══════════════════════════════════════════════════════════════════════
+def _backups_ui():
+    st.caption("The catalog holds your people, keywords, ratings, albums and library folders. It is backed up "
+               f"daily and before every bulk change; the newest {catalog_backup.KEEP} backups are kept. "
+               "Your photo files are not part of it — keep your own backup of those. Smart-search data "
+               "is rebuilt automatically after a restore.")
+    backups = catalog_backup.list_backups()
+    c1, c2 = st.columns(2)
+    if c1.button("Back up now", icon=":material/backup:", key="bk_now", width="stretch"):
+        path = catalog_backup.safe_backup("manual")
+        (st.success if path else st.error)("Backup saved." if path else "Backup failed — see the log.")
+        backups = catalog_backup.list_backups()
+    if backups:
+        with open(backups[0]["path"], "rb") as fh:
+            c2.download_button("Download latest backup", fh.read(), file_name=backups[0]["name"],
+                               mime="application/octet-stream", icon=":material/download:",
+                               key="bk_download", width="stretch",
+                               help="Keep a copy on another drive or cloud folder.")
+        st.dataframe(pd.DataFrame([{"When": b["when"].strftime("%d %b %Y %H:%M"), "Reason": b["reason"],
+                                    "Size": format_size(b["size"])} for b in backups]),
+                     hide_index=True, width="stretch", height=min(36 * (len(backups) + 1), 260))
+        with st.expander("Restore a backup", icon=":material/settings_backup_restore:"):
+            opts = {f"{b['when']:%d %b %Y %H:%M} — {b['reason']}": b["path"] for b in backups}
+            choice = st.selectbox("Backup", list(opts), key="bk_choice")
+            st.caption("The library returns to how it was at that moment. Your current state is backed up "
+                       "first, so this can be undone. Photo files are not touched.")
+            word = st.text_input("Type RESTORE to confirm", key="bk_confirm")
+            if st.button("Restore", key="bk_restore", disabled=word != "RESTORE", icon=":material/history:"):
+                ok, msg = catalog_backup.restore_backup(opts[choice])
+                if ok:
+                    _invalidate()
+                    get_embedding_index.clear()
+                    backfill.restart(sem_engine)     # rebuild smart-search data
+                    st.success(msg + " Smart search is being rebuilt in the background.")
+                else:
+                    st.error(msg)
+    else:
+        st.caption("No backups yet.")
+
+
 def page_settings():
     _header("Settings")
     with st.container(border=True):
@@ -1436,6 +1546,9 @@ def page_settings():
             st.session_state["sem_threshold"] = SEMANTIC_THRESHOLD
         st.slider("Match strictness", 0.10, 0.50, step=0.01, key="sem_threshold",
                   help="Lower shows more (looser) results; higher shows fewer, closer matches.")
+    with st.container(border=True):
+        st.markdown("**Catalog backups**")
+        _backups_ui()
     with st.container(border=True):
         st.markdown("**Recent activity**")
         s = SessionLocal()
@@ -1455,6 +1568,7 @@ def page_settings():
                    "Your photo files are not touched. This cannot be undone.")
         word = st.text_input("Type RESET to confirm", key="confirm_reset_word")
         if st.button("Reset library", icon=":material/warning:", disabled=word != "RESET"):
+            _backup("before-reset")
             try:
                 reset_database()
                 if os.path.exists(_CACHE_DIR):

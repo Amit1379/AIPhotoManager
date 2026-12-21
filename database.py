@@ -15,11 +15,24 @@ _log = logging.getLogger(__name__)
 Base = declarative_base()
 
 
+class LibraryRoot(Base):
+    """A top-level folder the library lives in. Media store their path relative
+    to it, so moving the folder (or a drive changing letter) is a one-step fix."""
+    __tablename__ = 'library_roots'
+
+    id       = Column(Integer, primary_key=True)
+    path     = Column(String,  unique=True, nullable=False)
+    added_at = Column(DateTime, nullable=True)
+
+
 class Media(Base):
     __tablename__ = 'media'
 
     id             = Column(Integer, primary_key=True)
+    # Absolute path, always kept equal to <root.path>/<rel_path> when root_id is set.
     filepath       = Column(String,  unique=True, nullable=False, index=True)
+    root_id        = Column(Integer, ForeignKey('library_roots.id', ondelete='SET NULL'), nullable=True, index=True)
+    rel_path       = Column(String,  nullable=True)
     filename       = Column(String,  nullable=False)
     media_type     = Column(String,  nullable=False, index=True)   # 'photo' | 'video'
     phash          = Column(String,  nullable=True, index=True)
@@ -135,6 +148,10 @@ event.listen(engine, "connect", _apply_pragmas)
 def init_db():
     Base.metadata.create_all(engine)
     _migrate_schema()
+    try:
+        library_roots.assign_unrooted()   # imported at the bottom of this module
+    except Exception as exc:
+        _log.warning("Library folder migration failed: %s", exc)
 
 
 def _migrate_schema():
@@ -155,6 +172,8 @@ def _migrate_schema():
         ("media", "height",         "INTEGER"),
         ("media", "imported_at",    "DATETIME"),
         ("face_links", "embedding_json", "TEXT"),
+        ("media", "root_id",        "INTEGER REFERENCES library_roots(id) ON DELETE SET NULL"),
+        ("media", "rel_path",       "TEXT"),
     ]
     # Performance indexes — created on existing DBs that predate index=True.
     # CREATE INDEX IF NOT EXISTS is idempotent and cheap to re-run.
@@ -170,10 +189,21 @@ def _migrate_schema():
         ("ix_semantic_embeddings_media_id", "semantic_embeddings", "media_id"),
         ("ix_album_media_album_id",   "album_media", "album_id"),
         ("ix_album_media_media_id",   "album_media", "media_id"),
+        ("ix_media_root_id",          "media",       "root_id"),
     ]
+    from sqlalchemy import inspect as sa_inspect
+    insp = sa_inspect(engine)
+    tables_now = set(insp.get_table_names())
+    pending = [(t, c) for t, c, _ in col_migrations
+               if t in tables_now and c not in {x['name'] for x in insp.get_columns(t)}]
+    if pending and "media" in tables_now:
+        # Snapshot the catalog before changing its structure.
+        try:
+            import catalog_backup
+            catalog_backup.safe_backup("before-upgrade")
+        except Exception as exc:
+            _log.warning("Pre-upgrade backup failed: %s", exc)
     with engine.connect() as conn:
-        from sqlalchemy import inspect as sa_inspect
-        insp = sa_inspect(engine)
         for table, col, col_type in col_migrations:
             try:
                 if table in insp.get_table_names():
@@ -202,6 +232,10 @@ def _migrate_schema():
             _log.debug("ANALYZE failed: %s", exc)
 
 
+def db_path() -> str:
+    return _DB_PATH
+
+
 def reset_database():
     """Close every pooled connection and delete the DB files (WAL included)."""
     engine.dispose()
@@ -210,3 +244,7 @@ def reset_database():
         if os.path.exists(path):
             os.remove(path)
     init_db()
+
+
+# Library folders: registers the hook that keeps relative paths in step.
+import library_roots  # noqa: E402,F401

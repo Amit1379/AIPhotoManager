@@ -320,3 +320,44 @@ def test_bulk_fix_date_and_rename(tmp_path, make_jpeg):
     names = sorted(os.listdir(src))
     assert "2021-06-01_130000_a.jpg" in names, names
     assert all(os.path.exists(m.filepath) for m in _media())
+
+
+def test_tools_library_folder_change_location(tmp_path, make_jpeg):
+    import shutil
+    import library_roots
+    _, src = _import(tmp_path, make_jpeg)
+    moved = tmp_path / "elsewhere"
+    shutil.move(str(src), str(moved))
+    rid = library_roots.summary()[0]["id"]
+    at = _app("Tools")
+    at.segmented_control(key="tool_sel").set_value("Library health").run()
+    assert "Not found" in _text(at)
+    at.text_input(key=f"root_new_{rid}").set_value(str(moved))
+    at.button(key=f"root_check_{rid}").click().run()
+    assert "3 of 3 files" in _text(at)
+    at.button(key=f"root_apply_{rid}").click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert all(os.path.exists(m.filepath) for m in _media())
+    import catalog_backup
+    assert any(b["reason"] == "before relocate" for b in catalog_backup.list_backups())
+
+
+def test_settings_backup_and_restore(tmp_path, make_jpeg):
+    import shutil
+    import catalog_backup
+    shutil.rmtree(catalog_backup.BACKUP_DIR, ignore_errors=True)
+    _import(tmp_path, make_jpeg)
+    at = _app("Settings")
+    at.button(key="bk_now").click().run()
+    assert "Backup saved" in _text(at)
+    s = database.SessionLocal()
+    s.query(database.Media).delete()
+    s.commit()
+    s.close()
+    at.run()
+    at.text_input(key="bk_confirm").set_value("RESTORE").run()
+    at.button(key="bk_restore").click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert "Restored the library" in _text(at)
+    assert len(_media()) == 3
+    shutil.rmtree(catalog_backup.BACKUP_DIR, ignore_errors=True)

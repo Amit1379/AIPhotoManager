@@ -592,6 +592,13 @@ def scan_directory(
 
     log.info("Found %d files to process.", total)
 
+    # Register the library folder first so every new item is stored relative to it.
+    try:
+        import library_roots
+        library_roots.ensure_root(dest_dir or source_dir)
+    except Exception as exc:
+        log.warning("Could not register library folder: %s", exc)
+
     added = skipped = errors = 0
     pending_faces = []          # {media_id, filepath, media_type, future, dt, loc_str, filename}
     pending_semantic = []       # (media_id, path)
@@ -1021,10 +1028,12 @@ def relink_missing(old_root: str, new_root: str, apply: bool = False, progress_c
                     ambiguous += 1
 
         if apply and matches:
-            for mid, path in matches.items():
-                session.query(Media).filter(Media.id == mid).update(
-                    {"filepath": path, "filename": os.path.basename(path)}, synchronize_session=False)
+            for m in session.query(Media).filter(Media.id.in_(list(matches))):
+                m.filepath = matches[m.id]
+                m.filename = os.path.basename(m.filepath)
             session.commit()
+            import library_roots
+            library_roots.ensure_root(new_root)   # reconnected files join a library folder
             log.info("Relinked %d of %d missing items to %s", len(matches), total, new_root)
 
         sample_ids = list(matches)[:5]

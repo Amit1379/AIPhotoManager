@@ -28,6 +28,9 @@ to any server.
   encryption (BitLocker on Windows, FileVault on macOS, LUKS on Linux).
 - The SQLite index (`library.db`) is not encrypted. It contains file paths,
   detected metadata, tags, and face/CLIP embeddings — but not the images.
+- Catalog backups in `<data dir>/backups/` are copies of `library.db` (minus
+  search vectors) and are equally unencrypted. A downloaded backup should be
+  stored somewhere you trust. They are excluded from git by `.gitignore`.
 
 ## Resetting a lost passphrase
 
