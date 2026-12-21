@@ -31,9 +31,13 @@ def _touch():
 
 def require_auth():
     """Block all app content behind the passphrase lock."""
-    # If the lock has been disabled by the user, allow through.
+    # "Skip" only applies while no passphrase exists. Once any session sets a
+    # passphrase, every session (including ones that skipped) must sign in.
     if st.session_state.get("auth_disabled"):
-        return
+        if not security.is_configured():
+            return
+        st.session_state["auth_disabled"] = False
+        _lock()
 
     # Idle auto-lock check
     if st.session_state.get("authenticated"):
@@ -75,8 +79,8 @@ def _render_setup():
         hint = st.text_input("Optional hint (shown on the lock screen)",
                             placeholder="e.g. 'my usual + birth year'")
         col_a, col_b = st.columns([1, 1])
-        submitted = col_a.form_submit_button("🔐 Set passphrase", use_container_width=True)
-        skip = col_b.form_submit_button("Skip (not recommended)", use_container_width=True)
+        submitted = col_a.form_submit_button("🔐 Set passphrase", width="stretch")
+        skip = col_b.form_submit_button("Skip (not recommended)", width="stretch")
 
     if submitted:
         if pw1 != pw2:
@@ -106,7 +110,7 @@ def _render_login():
     with st.form("login_form", clear_on_submit=True):
         pw = st.text_input("Enter passphrase", type="password",
                           disabled=remaining > 0)
-        submitted = st.form_submit_button("🔓 Unlock", use_container_width=True,
+        submitted = st.form_submit_button("🔓 Unlock", width="stretch",
                                         disabled=remaining > 0)
 
     hint = security.get_hint()
@@ -116,14 +120,11 @@ def _render_login():
     with st.expander("Forgot passphrase?"):
         st.caption(
             "The passphrase cannot be recovered — it is never stored. "
-            "If you've lost it, you can reset the lock, but you'll need to "
-            "re-create it. Your photos and library index are not deleted."
+            "To reset the lock, close the app and delete this file, then "
+            "restart and set a new passphrase. Your photos and library index "
+            "are not affected."
         )
-        if st.button("Reset lock (keep my library)"):
-            security.reset()
-            st.session_state["authenticated"] = False
-            st.success("Lock reset. Set a new passphrase.")
-            st.rerun()
+        st.code(security.credential_path(), language=None)
 
     if submitted and pw:
         ok, msg = security.verify(pw)
@@ -137,17 +138,18 @@ def _render_login():
 
 def render_sidebar_controls():
     """Lock button + passphrase management. Call inside the sidebar."""
-    if st.session_state.get("auth_disabled"):
+    if not security.is_configured():
         with st.sidebar.expander("🔒 Security"):
-            st.caption("App lock is currently disabled.")
-            if st.button("Enable app lock"):
+            st.caption("App lock is currently **off**. Anyone who can reach this "
+                       "computer can browse your library.")
+            if st.button("Set a passphrase", width="stretch"):
                 st.session_state["auth_disabled"] = False
                 st.session_state["authenticated"] = False
                 st.rerun()
         return
 
     with st.sidebar.expander("🔒 Security"):
-        if st.button("🔒 Lock now", use_container_width=True):
+        if st.button("🔒 Lock now", width="stretch"):
             _lock()
             st.rerun()
 
@@ -164,3 +166,15 @@ def render_sidebar_controls():
                 else:
                     ok, msg = security.change_passphrase(old, new1, hint)
                     st.success(msg) if ok else st.error(msg)
+
+        st.divider()
+        st.caption("Turn the lock off")
+        with st.form("disable_pw_form", clear_on_submit=True):
+            cur = st.text_input("Current passphrase", type="password")
+            if st.form_submit_button("Disable app lock"):
+                ok, msg = security.disable(cur)
+                if ok:
+                    st.session_state["auth_disabled"] = True
+                    st.rerun()
+                else:
+                    st.error(msg)

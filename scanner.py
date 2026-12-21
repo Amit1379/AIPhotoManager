@@ -1,35 +1,50 @@
 ﻿"""
 scanner.py — Directory scanning, media processing, and physical file organisation.
+
+Safety rules followed throughout (the same ones professional DAMs use):
+  • Originals are never overwritten. A name clash with different content gets
+    a unique "_2" suffix; "identical" means identical bytes (SHA-256), never
+    just identical size.
+  • 'move' is a rename on the same volume, or copy → verify hash → delete
+    across volumes. The source is only removed after a verified copy.
+  • Deleting a file sends it to the Recycle Bin / app trash, never unlinks it.
+  • Exact duplicates are detected by content hash. Perceptual hashes are only
+    used to *suggest* near-duplicates for human review.
 """
 
 import os
+import json
 import calendar
 import hashlib
 import multiprocessing
 import shutil
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
-import cv2
 import imagehash
-from PIL import Image, ImageFile
-from sqlalchemy import text as _sql_text, func as _sa_func
-func_count = _sa_func.count
+import numpy as np
+from PIL import Image, ImageFile, ImageOps
+from sqlalchemy import func as _sa_func
 
 import extractors as sorter
 from app_logger import get_logger
 from config import (
     BATCH_SIZE, CLIP_BATCH_SIZE, IO_WORKERS, CPU_WORKER_FRACTION,
     PHOTO_EXTENSIONS, VIDEO_EXTENSIONS, FAST_COPY_BUFFER, THUMB_SIZE,
+    DATA_DIR, SKIP_DIR_NAMES, FACE_EPS, FACE_MIN_SAMPLES, FACE_MATCH_DISTANCE,
+    WRITE_XMP_ON_IMPORT,
 )
-from database import Media, FaceLink, SemanticEmbedding, init_db, SessionLocal, engine as _db_engine
+from database import Media, FaceLink, SemanticEmbedding, init_db, SessionLocal
 
+func_count = _sa_func.count
 ImageFile.LOAD_TRUNCATED_IMAGES = True
+Image.MAX_IMAGE_PIXELS = 300_000_000   # allow big panoramas, still stop decompression bombs
 
 log = get_logger(__name__)
 
-_PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
-_CACHE_DIR = os.path.join(_PROJECT_DIR, ".cache")
+_CACHE_DIR = os.path.join(DATA_DIR, ".cache")
+_TRASH_DIR = os.path.join(DATA_DIR, ".trash")
 
 init_db()
 
@@ -38,23 +53,28 @@ _created_dirs: set = set()
 
 
 def _ensure_dir(path):
-    if path not in _created_dirs:
+    if path not in _created_dirs or not os.path.isdir(path):
         os.makedirs(path, exist_ok=True)
         _created_dirs.add(path)
+
+
+def thumb_path_for(media_id) -> str:
+    return os.path.join(_CACHE_DIR, f"thumb_{media_id}.jpg")
 
 
 # ── File utilities ────────────────────────────────────────────────────
 
 def fast_copy(src, dst, buffer_size=FAST_COPY_BUFFER):
-    """Copy with a large buffer for better throughput. Preserves metadata."""
-    with open(src, 'rb') as fsrc, open(dst, 'wb') as fdst:
+    """Copy with a large buffer for better throughput. Preserves timestamps."""
+    with open(src, 'rb') as fsrc, open(dst, 'xb') as fdst:   # 'x' → never clobber
         shutil.copyfileobj(fsrc, fdst, length=buffer_size)
     shutil.copystat(src, dst)
 
 
 def get_phash(image_path):
     try:
-        return str(imagehash.phash(Image.open(image_path)))
+        with sorter.open_image(image_path) as img:
+            return str(imagehash.phash(img))
     except Exception:
         return None
 
@@ -62,26 +82,82 @@ def get_phash(image_path):
 def validate_path(path: str, label: str = "path") -> str:
     """
     Resolve and validate a user-supplied filesystem path.
-    Raises ValueError if the path doesn't exist or looks like a traversal attempt.
+    Raises ValueError if the path is empty or doesn't exist.
     """
-    resolved = os.path.realpath(os.path.abspath(path))
+    if not path or not str(path).strip():
+        raise ValueError(f"{label} is required.")
+    resolved = os.path.realpath(os.path.abspath(str(path).strip().strip('"')))
     if not os.path.exists(resolved):
         raise ValueError(f"{label} does not exist: {resolved!r}")
     return resolved
 
 
+def _is_within(child: str, parent: str) -> bool:
+    try:
+        child = os.path.normcase(os.path.realpath(child))
+        parent = os.path.normcase(os.path.realpath(parent))
+        return os.path.commonpath([child, parent]) == parent
+    except ValueError:   # different drives on Windows
+        return False
+
+
+def send_to_trash(path: str) -> bool:
+    """
+    Remove a file recoverably: Windows Recycle Bin when available, otherwise
+    move it into the app's .trash folder. Never permanently deletes.
+    """
+    if not os.path.exists(path):
+        return False
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class SHFILEOPSTRUCTW(ctypes.Structure):
+                _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT),
+                            ("pFrom", wintypes.LPCWSTR), ("pTo", wintypes.LPCWSTR),
+                            ("fFlags", ctypes.c_uint16), ("fAnyOperationsAborted", wintypes.BOOL),
+                            ("hNameMappings", ctypes.c_void_p), ("lpszProgressTitle", wintypes.LPCWSTR)]
+            FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FOF_NOERRORUI = 3, 0x40, 0x10, 0x4, 0x400
+            op = SHFILEOPSTRUCTW()
+            op.wFunc = FO_DELETE
+            op.pFrom = os.path.abspath(path) + "\0"   # double-NUL terminated list
+            op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
+            if ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) == 0 and not os.path.exists(path):
+                return True
+        except Exception as exc:
+            log.debug("Recycle Bin unavailable (%s) — using app trash.", exc)
+    try:
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        dest_dir = os.path.join(_TRASH_DIR, stamp)
+        _ensure_dir(dest_dir)
+        shutil.move(path, safe_dest_path(dest_dir, os.path.basename(path)))
+        return True
+    except Exception as exc:
+        log.error("Could not move %s to trash: %s", path, exc)
+        return False
+
+
 # ── XMP sidecar ───────────────────────────────────────────────────────
 
 def write_xmp_sidecar(image_path, tags_list=None, location=None,
-                      date_taken=None, description=None):
-    """Write an Adobe-compatible XMP sidecar file with proper XML escaping."""
+                      date_taken=None, description=None, rating=None,
+                      people=None, keywords=None):
+    """
+    Write an Adobe-compatible XMP sidecar (<file>.<ext>.xmp) with proper XML
+    escaping. `tags_list` is kept for backward compatibility (= people).
+    Written atomically so a crash never leaves a truncated sidecar.
+    """
     from extractors import xml_escape
 
+    people = list(people if people is not None else (tags_list or []))
+    keywords = list(keywords or [])
+    subjects = list(dict.fromkeys([*keywords, *people]))   # dedupe, keep order
     xmp_path = image_path + ".xmp"
 
     subject_block = ""
-    if tags_list:
-        li_items = "".join(f"\n      <rdf:li>{xml_escape(t)}</rdf:li>" for t in tags_list)
+    if subjects:
+        li_items = "".join(f"\n      <rdf:li>{xml_escape(t)}</rdf:li>" for t in subjects)
         subject_block = f"""
    <dc:subject>
     <rdf:Bag>{li_items}
@@ -95,6 +171,26 @@ def write_xmp_sidecar(image_path, tags_list=None, location=None,
             f'<rdf:li xml:lang="x-default">{xml_escape(description)}</rdf:li>'
             f'</rdf:Alt></dc:description>'
         )
+
+    people_block = ""
+    if people:
+        li_items = "".join(f"\n      <rdf:li>{xml_escape(p)}</rdf:li>" for p in people)
+        people_block = f"""
+  <rdf:Description rdf:about=""
+   xmlns:Iptc4xmpExt="http://iptc.org/std/Iptc4xmpExt/2008-02-29/">
+   <Iptc4xmpExt:PersonInImage>
+    <rdf:Bag>{li_items}
+    </rdf:Bag>
+   </Iptc4xmpExt:PersonInImage>
+  </rdf:Description>"""
+
+    rating_block = ""
+    if rating:
+        rating_block = f"""
+  <rdf:Description rdf:about=""
+   xmlns:xmp="http://ns.adobe.com/xap/1.0/">
+   <xmp:Rating>{int(rating)}</xmp:Rating>
+  </rdf:Description>"""
 
     iptc_block = ""
     if location and location != "Unknown_Location":
@@ -117,60 +213,83 @@ def write_xmp_sidecar(image_path, tags_list=None, location=None,
         date_block = f"""
   <rdf:Description rdf:about=""
    xmlns:exif="http://ns.adobe.com/exif/1.0/"
-   xmlns:xmp="http://ns.adobe.com/xap/1.0/">
+   xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/">
    <exif:DateTimeOriginal>{date_str}</exif:DateTimeOriginal>
-   <xmp:CreateDate>{date_str}</xmp:CreateDate>
+   <photoshop:DateCreated>{date_str}</photoshop:DateCreated>
   </rdf:Description>"""
 
     template = (
-        '<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>\n'
+        '<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>\n'
         '<x:xmpmeta xmlns:x="adobe:ns:meta/">\n'
         ' <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">\n'
         f'  <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">'
         f'{subject_block}{desc_block}\n  </rdf:Description>'
-        f'{iptc_block}{date_block}\n'
+        f'{people_block}{rating_block}{iptc_block}{date_block}\n'
         ' </rdf:RDF>\n'
         '</x:xmpmeta>\n'
         '<?xpacket end="w"?>'
     )
+    tmp = xmp_path + ".tmp"
     try:
-        with open(xmp_path, "w", encoding="utf-8") as f:
+        with open(tmp, "w", encoding="utf-8") as f:
             f.write(template)
+        os.replace(tmp, xmp_path)
+        return xmp_path
     except Exception as exc:
         log.error("XMP write failed for %s: %s", image_path, exc)
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return None
 
 
 # ── Thumbnail generation ──────────────────────────────────────────────
 
-def create_thumbnail(filepath, media_type, media_id=None, pil_img=None):
+def _save_thumb(img, thumb_path):
+    img = ImageOps.exif_transpose(img)
+    img.thumbnail(THUMB_SIZE)
+    if img.mode not in ('RGB', 'L'):
+        img = img.convert('RGB')
+    tmp = thumb_path + ".tmp"
+    img.save(tmp, "JPEG", quality=85, optimize=True)
+    os.replace(tmp, thumb_path)
+
+
+def create_thumbnail(filepath, media_type, media_id=None, pil_img=None, overwrite=False):
     _ensure_dir(_CACHE_DIR)
     thumb_key = str(media_id) if media_id else hashlib.md5(filepath.encode()).hexdigest()
     thumb_path = os.path.join(_CACHE_DIR, f"thumb_{thumb_key}.jpg")
-    if os.path.exists(thumb_path):
+    if os.path.exists(thumb_path) and not overwrite:
         return thumb_path
     try:
         if media_type == 'photo':
-            img = pil_img.copy() if pil_img is not None else Image.open(filepath)
-            img.thumbnail(THUMB_SIZE)
-            if img.mode != 'RGB':
-                img = img.convert('RGB')
-            img.save(thumb_path, "JPEG", quality=85, optimize=True)
+            if pil_img is not None:
+                _save_thumb(pil_img.copy(), thumb_path)
+            else:
+                with sorter.open_image(filepath) as img:
+                    img.draft('RGB', (THUMB_SIZE[0] * 2, THUMB_SIZE[1] * 2))
+                    _save_thumb(img, thumb_path)
             return thumb_path
-        else:
-            cap = cv2.VideoCapture(filepath)
-            ret, frame = cap.read()
-            cap.release()
-            if ret:
-                img = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-                img.thumbnail(THUMB_SIZE)
-                img.save(thumb_path, "JPEG", quality=85, optimize=True)
-                return thumb_path
+        frame = sorter.grab_video_frame(filepath, 0.1)
+        if frame is not None:
+            _save_thumb(frame, thumb_path)
+            return thumb_path
     except Exception as exc:
         log.debug("Thumbnail failed for %s: %s", filepath, exc)
     return None
 
 
 # ── Path helpers ──────────────────────────────────────────────────────
+
+_INVALID_NAME_CHARS = '<>:"/\\|?*'
+
+
+def _safe_folder_name(name: str) -> str:
+    cleaned = "".join("_" if (c in _INVALID_NAME_CHARS or ord(c) < 32) else c for c in str(name))
+    cleaned = cleaned.strip(" .")
+    return cleaned[:80] or "_"
+
 
 def safe_dest_path(out_folder, filename):
     """Return a unique filepath inside out_folder, appending _2, _3 … as needed."""
@@ -191,15 +310,18 @@ def compute_destination_path(filepath, dest_dir, dt, loc_str, face_labels,
         return filepath
 
     folder_parts = [dest_dir]
-    if do_date and dt:
-        month_abbr = calendar.month_abbr[dt.month]
-        src_folder = os.path.basename(os.path.dirname(filepath))
-        folder_parts.extend([str(dt.year), f"{month_abbr}-{src_folder}"])
+    if do_date:
+        if dt:
+            month_abbr = calendar.month_abbr[dt.month]
+            src_folder = _safe_folder_name(os.path.basename(os.path.dirname(filepath)))
+            folder_parts.extend([str(dt.year), f"{month_abbr}-{src_folder}"])
+        else:
+            folder_parts.append("Undated")
     if do_location:
-        folder_parts.append(loc_str or "Unknown_Location")
+        folder_parts.append(_safe_folder_name(loc_str or "Unknown_Location"))
     if do_faces:
         primary = face_labels[0] if face_labels else "No_Faces"
-        folder_parts.append(primary)
+        folder_parts.append(_safe_folder_name(primary))
 
     out_folder = os.path.join(*folder_parts)
     _ensure_dir(out_folder)
@@ -210,43 +332,198 @@ def compute_destination_path(filepath, dest_dir, dt, loc_str, face_labels,
 
     dest_check = os.path.join(out_folder, basename)
     if os.path.exists(dest_check):
-        try:
-            if os.path.getsize(filepath) == os.path.getsize(dest_check):
-                return dest_check
-        except OSError:
-            pass
+        if os.path.normcase(os.path.abspath(dest_check)) == os.path.normcase(os.path.abspath(filepath)):
+            return filepath
+        if sorter.files_identical(filepath, dest_check):
+            return dest_check
     return safe_dest_path(out_folder, basename)
 
 
+def _sidecars_for(filepath):
+    """Existing XMP sidecars belonging to a file (both naming conventions)."""
+    stem = os.path.splitext(filepath)[0]
+    return [p for p in (filepath + ".xmp", stem + ".xmp", stem + ".XMP") if os.path.exists(p)]
+
+
+def _transfer(src, dst, action, recovery_mode) -> bool:
+    """Copy or move one file without ever clobbering dst. Returns success."""
+    if recovery_mode:
+        ok = sorter.robust_copy(src, dst)
+        return ok
+    if action == 'move':
+        try:
+            # Same volume → atomic rename, no data copy, no risk.
+            if os.path.exists(dst):
+                return False
+            os.rename(src, dst)
+            return True
+        except OSError:
+            pass
+        # Cross-volume → copy, verify, then delete the source.
+        fast_copy(src, dst)
+        if not sorter.files_identical(src, dst):
+            log.error("Verification failed after copy %s → %s; source kept.", src, dst)
+            try:
+                os.remove(dst)
+            except OSError:
+                pass
+            return False
+        os.remove(src)
+        return True
+    fast_copy(src, dst)
+    return os.path.getsize(src) == os.path.getsize(dst)
+
+
 def execute_physical_export(filepath, out_filepath, action, recovery_mode):
-    if filepath == out_filepath:
+    """
+    Copy/move filepath → out_filepath. Returns the path the file now lives at
+    (out_filepath on success, the original filepath on failure).
+    """
+    if os.path.normcase(os.path.abspath(filepath)) == os.path.normcase(os.path.abspath(out_filepath)):
         return out_filepath
     try:
         if os.path.exists(out_filepath):
-            try:
-                if os.path.getsize(filepath) == os.path.getsize(out_filepath):
-                    if action == 'move':
-                        try:
-                            os.remove(filepath)
-                        except Exception:
-                            pass
-                    return out_filepath
-            except OSError:
-                pass
+            if sorter.files_identical(filepath, out_filepath):
+                if action == 'move' and not recovery_mode:
+                    try:
+                        os.remove(filepath)   # verified byte-identical copy exists
+                    except OSError:
+                        pass
+                return out_filepath
+            out_filepath = safe_dest_path(os.path.dirname(out_filepath), os.path.basename(out_filepath))
 
-        if recovery_mode:
-            sorter.robust_copy(filepath, out_filepath)
-        elif action == 'move':
-            shutil.move(filepath, out_filepath)
-        else:
-            fast_copy(filepath, out_filepath)
+        if not _transfer(filepath, out_filepath, action, recovery_mode) and not recovery_mode:
+            return filepath
+
+        # Bring existing XMP sidecars along (Lightroom/darktable edits live there).
+        for sc in _sidecars_for(filepath):
+            target = out_filepath + ".xmp" if sc.endswith(os.path.basename(filepath) + ".xmp") \
+                else os.path.splitext(out_filepath)[0] + ".xmp"
+            if os.path.exists(target):
+                continue
+            try:
+                if action == 'move' and not recovery_mode:
+                    shutil.move(sc, target)
+                else:
+                    shutil.copy2(sc, target)
+            except OSError as exc:
+                log.warning("Sidecar transfer failed %s: %s", sc, exc)
         return out_filepath
     except Exception as exc:
         log.error("Export failed %s → %s: %s", filepath, out_filepath, exc)
         return filepath
 
 
+# ── Face identity ─────────────────────────────────────────────────────
+
+def _normalise(mat: np.ndarray) -> np.ndarray:
+    norms = np.linalg.norm(mat, axis=1, keepdims=True)
+    return mat / np.clip(norms, 1e-12, None)
+
+
+def _next_person_number(session) -> int:
+    n = -1
+    for (label,) in session.query(FaceLink.person_label).filter(
+            FaceLink.person_label.like("Person\\_%", escape="\\")).distinct():
+        try:
+            n = max(n, int(label.split("_", 1)[1]))
+        except (ValueError, IndexError):
+            continue
+    return n + 1
+
+
+def assign_face_labels(session, new_embeddings: list) -> list:
+    """
+    Give each new face embedding a stable person label.
+
+      1. Match against every known (non-Unknown) person's centroid — a face of
+         someone already named "Mom" is labelled "Mom", not a new Person_N.
+      2. Cluster the rest together with previously-unknown faces (DBSCAN), so
+         someone seen once before and once now becomes a person.
+      3. New clusters get fresh Person_N numbers that never collide with
+         existing labels; previously-unknown faces that joined are relabelled.
+    """
+    if not new_embeddings:
+        return []
+    new = _normalise(np.asarray(new_embeddings, dtype=np.float32))
+    labels = [None] * len(new)
+
+    # 1 — known people
+    known = {}
+    for label, emb in session.query(FaceLink.person_label, FaceLink.embedding_json).filter(
+            FaceLink.embedding_json.isnot(None), FaceLink.person_label != "Unknown"):
+        try:
+            known.setdefault(label, []).append(json.loads(emb))
+        except Exception:
+            continue
+    if known:
+        names = list(known)
+        centroids = _normalise(np.vstack([np.mean(_normalise(np.asarray(known[n], dtype=np.float32)), axis=0)
+                                          for n in names]))
+        dist = 1.0 - new @ centroids.T
+        best = dist.argmin(axis=1)
+        for i, b in enumerate(best):
+            if dist[i, b] <= FACE_MATCH_DISTANCE:
+                labels[i] = names[b]
+
+    # 2 — cluster the unmatched with prior unknowns
+    unmatched = [i for i, l in enumerate(labels) if l is None]
+    if unmatched:
+        prior = session.query(FaceLink.id, FaceLink.embedding_json).filter(
+            FaceLink.embedding_json.isnot(None), FaceLink.person_label == "Unknown"
+        ).order_by(FaceLink.id.desc()).limit(20000).all()
+        prior_ids, prior_vecs = [], []
+        for fid, emb in prior:
+            try:
+                prior_vecs.append(json.loads(emb))
+                prior_ids.append(fid)
+            except Exception:
+                continue
+        pool = new[unmatched]
+        if prior_vecs:
+            pool = np.vstack([pool, _normalise(np.asarray(prior_vecs, dtype=np.float32))])
+        if len(pool) >= FACE_MIN_SAMPLES:
+            from sklearn.cluster import DBSCAN
+            cl = DBSCAN(eps=FACE_EPS, min_samples=FACE_MIN_SAMPLES, metric="cosine").fit(pool).labels_
+        else:
+            cl = np.full(len(pool), -1)
+
+        next_n = _next_person_number(session)
+        cluster_names = {}
+        for k in sorted(set(int(c) for c in cl) - {-1}):
+            cluster_names[k] = f"Person_{next_n}"
+            next_n += 1
+        for j, i in enumerate(unmatched):
+            labels[i] = cluster_names.get(int(cl[j]), "Unknown")
+        # Relabel prior unknown faces that now belong to a cluster.
+        for j, fid in enumerate(prior_ids):
+            c = int(cl[len(unmatched) + j])
+            if c != -1:
+                session.query(FaceLink).filter(FaceLink.id == fid).update(
+                    {FaceLink.person_label: cluster_names[c]}, synchronize_session=False)
+    return labels
+
+
 # ── Main scanner ──────────────────────────────────────────────────────
+
+def _iter_media_files(source_dir, skip_roots, onerror=None):
+    """os.walk with pruning of app/system folders and the destination tree."""
+    skip_norm = [os.path.normcase(os.path.realpath(p)) for p in skip_roots if p]
+    for root, dirs, files in os.walk(source_dir, topdown=True, onerror=onerror):
+        kept = []
+        for d in dirs:
+            full = os.path.normcase(os.path.realpath(os.path.join(root, d)))
+            if d.lower() in SKIP_DIR_NAMES or d.startswith('.'):
+                continue
+            if any(full == s or full.startswith(s + os.sep) for s in skip_norm):
+                continue
+            kept.append(d)
+        dirs[:] = kept
+        for fname in files:
+            if fname.startswith('._'):   # macOS resource forks
+                continue
+            yield os.path.join(root, fname)
+
 
 def scan_directory(
     source_dir,
@@ -262,16 +539,28 @@ def scan_directory(
     progress_callback=None,
     deep_scan=False,
     target_media_type=None,
+    write_xmp=None,
 ):
     # ── Input validation ─────────────────────────────────────────────
     try:
-        source_dir = validate_path(source_dir, "source_dir")
+        source_dir = validate_path(source_dir, "Source folder")
     except ValueError as exc:
         return {"status": "error", "message": str(exc)}
+    if not os.path.isdir(source_dir):
+        return {"status": "error", "message": f"Source is not a folder: {source_dir!r}"}
+    if action not in ('copy', 'move'):
+        return {"status": "error", "message": f"Unknown action {action!r}"}
+    if write_xmp is None:
+        write_xmp = WRITE_XMP_ON_IMPORT
 
     if dest_dir:
-        dest_dir = os.path.realpath(os.path.abspath(dest_dir))
-        _ensure_dir(dest_dir)
+        dest_dir = os.path.realpath(os.path.abspath(str(dest_dir).strip().strip('"')))
+        try:
+            _ensure_dir(dest_dir)
+        except OSError as exc:
+            return {"status": "error", "message": f"Cannot create destination: {exc}"}
+    if recovery_mode:
+        action = 'copy'   # never delete originals from a failing drive
 
     session = SessionLocal()
     log.info("Scan started: source=%s  dest=%s  action=%s", source_dir, dest_dir or "(in-place)", action)
@@ -279,28 +568,25 @@ def scan_directory(
     def _walk_error(exc):
         log.warning("Skipping inaccessible directory: %s", exc)
 
-    all_files = []
-    walk_kwargs = {'topdown': True}
-    if recovery_mode:
-        walk_kwargs['onerror'] = _walk_error
-    for root, _, files in os.walk(source_dir, **walk_kwargs):
-        for fname in files:
-            all_files.append(os.path.join(root, fname))
+    skip_roots = [_CACHE_DIR, _TRASH_DIR]
+    if dest_dir and _is_within(dest_dir, source_dir) and os.path.normcase(dest_dir) != os.path.normcase(source_dir):
+        skip_roots.append(dest_dir)   # don't re-import what we just sorted
+    all_files = list(_iter_media_files(source_dir, skip_roots, _walk_error))
 
     total = len(all_files)
     if total == 0:
         session.close()
-        return {"status": "success", "message": "No files found in source directory."}
+        return {"status": "success", "message": "No files found in source folder.",
+                "added": 0, "skipped": 0, "errors": 0}
 
     log.info("Found %d files to process.", total)
 
-    added = 0
-    skipped = 0
-    errors = 0
-    pending_faces = []
-    pending_semantic_photos = []
+    added = skipped = errors = 0
+    pending_faces = []          # {media_id, filepath, media_type, future, dt, loc_str, filename}
+    pending_semantic = []       # (media_id, path)
+    pending_exports = []        # (media_id, src, future)
 
-    # ── Bulk pre-fetch: known paths ──────────────────────────────────
+    # ── Bulk pre-fetch: known paths & hashes ─────────────────────────
     _CHUNK = 900
     known_paths: set = set()
     for chunk_start in range(0, len(all_files), _CHUNK):
@@ -308,36 +594,45 @@ def scan_directory(
         rows = session.query(Media.filepath).filter(Media.filepath.in_(chunk)).all()
         known_paths.update(r[0] for r in rows)
 
-    # ── Bulk pre-fetch: known phashes ────────────────────────────────
-    known_phashes: set = set()
+    known_hashes: set = set()
+    legacy_phash_size: set = set()   # rows imported before content hashing existed
     if deduplicate:
-        rows = session.query(Media.phash).filter(Media.phash.isnot(None)).all()
-        known_phashes = {r[0] for r in rows}
+        for ch, ph, sz in session.query(Media.content_hash, Media.phash, Media.filesize_bytes):
+            if ch:
+                known_hashes.add(ch)
+            elif ph and sz:
+                legacy_phash_size.add((ph, sz))
 
     def flush_semantic():
-        if not pending_semantic_photos or not semantic_engine:
+        if not pending_semantic or not semantic_engine:
+            pending_semantic.clear()
             return
-        paths = [p for _, p in pending_semantic_photos]
-        results = semantic_engine.extract_batch_embeddings(paths, batch_size=CLIP_BATCH_SIZE)
-        for m_id, p in pending_semantic_photos:
+        paths = [p for _, p in pending_semantic]
+        try:
+            results = semantic_engine.extract_batch_embeddings(paths, batch_size=CLIP_BATCH_SIZE)
+        except Exception as exc:
+            log.warning("CLIP batch failed: %s", exc)
+            results = {}
+        for m_id, p in pending_semantic:
             emb = results.get(p)
             if emb:
                 session.add(SemanticEmbedding(media_id=m_id, embedding_json=emb))
-        pending_semantic_photos.clear()
+        pending_semantic.clear()
 
     max_cpu_workers = max(1, int(multiprocessing.cpu_count() * CPU_WORKER_FRACTION))
-    active_copies = []
+    # Face models are heavy; >4 threads mostly contend on the GIL/BLAS.
+    max_cpu_workers = min(max_cpu_workers, 4)
+    now = datetime.now()
 
     with (
         ThreadPoolExecutor(max_workers=IO_WORKERS) as io_pool,
         ThreadPoolExecutor(max_workers=max_cpu_workers) as cpu_pool,
     ):
         for i, filepath in enumerate(all_files):
-            if progress_callback:
-                progress_callback(i / total, f"Scanning {i+1}/{total}: {os.path.basename(filepath)}")
+            if progress_callback and (i % 5 == 0 or i == total - 1):
+                progress_callback(0.9 * i / total, f"Scanning {i+1}/{total}: {os.path.basename(filepath)}")
 
-            file_lower = filepath.lower()
-            file_ext = os.path.splitext(file_lower)[1]
+            file_ext = os.path.splitext(filepath.lower())[1]
             media_type = None
             proposed_ext = None
 
@@ -356,94 +651,72 @@ def scan_directory(
             # O(1) path check — no SQL round-trip
             if filepath in known_paths:
                 if semantic_engine and process_semantic and media_type == 'photo':
-                    existing = session.query(Media).filter_by(filepath=filepath).first()
-                    if existing and not existing.semantic_data:
-                        pending_semantic_photos.append((existing.id, filepath))
-                        if len(pending_semantic_photos) >= CLIP_BATCH_SIZE:
+                    existing = session.query(Media.id).filter_by(filepath=filepath).first()
+                    if existing and not session.query(SemanticEmbedding.id).filter_by(media_id=existing[0]).first():
+                        pending_semantic.append((existing[0], filepath))
+                        if len(pending_semantic) >= CLIP_BATCH_SIZE:
                             flush_semantic()
                             session.commit()
                 skipped += 1
                 continue
 
-            pil_img = None
-            file_phash = None
+            try:
+                fsize = os.path.getsize(filepath)
+            except OSError:
+                errors += 1
+                continue
+            if fsize == 0:
+                skipped += 1
+                continue
 
-            if media_type == 'photo':
-                try:
-                    pil_img = Image.open(filepath)
-                except Exception:
-                    pass
-                if deduplicate and pil_img:
-                    try:
-                        file_phash = str(imagehash.phash(pil_img))
-                        if file_phash in known_phashes:
-                            skipped += 1
-                            continue
-                    except Exception:
-                        pass
+            content_hash = sorter.file_sha256(filepath)
+            if deduplicate and content_hash and content_hash in known_hashes:
+                skipped += 1
+                continue
 
             # ── Metadata extraction ──────────────────────────────────
             dt = None
             loc_str = "Unknown_Location"
-            embed_json = None
-            faces_future = None
-
             lat = lon = None
-            if media_type == 'photo':
-                exif_tags = sorter.get_exif_data(filepath)
-                y, m = sorter.extract_date(exif_tags)
-                if not y:
-                    y, m = sorter.extract_date_from_filename(os.path.basename(filepath))
-                if y and m:
-                    dt = datetime(y, m, 1)
-                loc_result = sorter.extract_location(exif_tags)
-                if loc_result:
-                    loc_str, lat, lon = loc_result
-                if do_faces:
-                    faces_future = cpu_pool.submit(sorter.extract_faces_deepface, filepath)
-            else:
-                y, m = sorter.extract_date_video(filepath)
-                if y and m:
-                    dt = datetime(y, m, 1)
-                if semantic_engine and process_semantic:
-                    try:
-                        cap = cv2.VideoCapture(filepath)
-                        fc = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-                        if fc > 0:
-                            cap.set(cv2.CAP_PROP_POS_FRAMES, int(fc * 0.5))
-                            ret, frame = cap.read()
-                            if ret:
-                                tmp_path = os.path.join(_CACHE_DIR, f"_tmp_frame_{i}.jpg")
-                                _ensure_dir(_CACHE_DIR)
-                                Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)).save(tmp_path, "JPEG")
-                                embed_json = semantic_engine.extract_image_embedding(tmp_path)
-                                try:
-                                    os.remove(tmp_path)
-                                except OSError:
-                                    pass
-                        cap.release()
-                    except Exception as exc:
-                        log.debug("Video semantic failed for %s: %s", filepath, exc)
-                if do_faces:
-                    faces_future = cpu_pool.submit(sorter.extract_faces_deepface_video, filepath)
+            file_phash = None
+            width = height = None
+            camera = {}
+            thumb_img = None
 
             try:
-                fsize = os.path.getsize(filepath)
-            except OSError:
-                fsize = None
+                if media_type == 'photo':
+                    try:
+                        with sorter.open_image(filepath) as img:
+                            img.load()
+                            width, height = img.size
+                            try:
+                                file_phash = str(imagehash.phash(img))
+                            except Exception:
+                                file_phash = None
+                            thumb_img = img.copy()   # keeps info['exif'] → orientation honoured
+                            thumb_img.thumbnail((THUMB_SIZE[0] * 2, THUMB_SIZE[1] * 2))
+                    except Exception as exc:
+                        log.debug("Cannot decode %s: %s", filepath, exc)
 
-            # ── Determine destination path (before face data is ready) ─
-            final_path = filepath
-            if not do_faces and dest_dir:
-                final_path = compute_destination_path(
-                    filepath, dest_dir, dt, loc_str, [], do_date, do_location, do_faces, proposed_ext
-                )
-                if filepath != final_path:
-                    fut = io_pool.submit(execute_physical_export, filepath, final_path, action, recovery_mode)
-                    active_copies.append(fut)
+                    if deduplicate and file_phash and (file_phash, fsize) in legacy_phash_size:
+                        skipped += 1
+                        continue
+
+                    exif_tags = sorter.get_exif_data(filepath)
+                    dt = sorter.extract_datetime(exif_tags) or \
+                        sorter.extract_datetime_from_filename(os.path.basename(filepath))
+                    loc_result = sorter.extract_location(exif_tags)
+                    if loc_result:
+                        loc_str, lat, lon = loc_result
+                    camera = sorter.extract_camera(exif_tags)
+                else:
+                    dt = sorter.extract_datetime_video(filepath)
+            except Exception as exc:
+                log.warning("Metadata extraction failed for %s: %s", filepath, exc)
+                errors += 1
 
             new_media = Media(
-                filepath=final_path,
+                filepath=filepath,
                 filename=os.path.basename(filepath) + (
                     proposed_ext
                     if proposed_ext and not os.path.basename(filepath).lower().endswith(proposed_ext)
@@ -451,45 +724,68 @@ def scan_directory(
                 ),
                 media_type=media_type,
                 phash=file_phash,
+                content_hash=content_hash,
                 filesize_bytes=fsize,
                 date_taken=dt,
                 location_str=loc_str,
                 lat=lat,
                 lon=lon,
+                width=width,
+                height=height,
+                imported_at=now,
+                is_favorite=0,
+                rating=0,
+                **camera,
             )
             session.add(new_media)
-            known_paths.add(final_path)
-            if file_phash:
-                known_phashes.add(file_phash)
+            try:
+                session.flush()   # assigns new_media.id NOW — faces/CLIP/thumbs depend on it
+            except Exception as exc:
+                log.error("Insert failed for %s: %s", filepath, exc)
+                session.rollback()
+                errors += 1
+                continue
+            media_id = new_media.id
 
+            known_paths.add(filepath)
+            if content_hash:
+                known_hashes.add(content_hash)
             added += 1
 
-            # Assign IDs at batch boundaries so downstream code can use new_media.id
-            if added % BATCH_SIZE == 0:
-                session.flush()
+            # ── Thumbnail (from the already-decoded image) ────────────
+            io_pool.submit(create_thumbnail, filepath, media_type, media_id, thumb_img)
 
-            # ── Queue semantic & face work (always, not just at batch boundary) ─
-            if media_type == 'photo' and semantic_engine and process_semantic:
-                pending_semantic_photos.append((new_media.id, filepath))
-                if len(pending_semantic_photos) >= CLIP_BATCH_SIZE:
-                    flush_semantic()
-            elif embed_json:
-                session.add(SemanticEmbedding(media_id=new_media.id, embedding_json=embed_json))
+            # ── Semantic ─────────────────────────────────────────────
+            if semantic_engine and process_semantic:
+                if media_type == 'photo':
+                    pending_semantic.append((media_id, filepath))
+                    if len(pending_semantic) >= CLIP_BATCH_SIZE:
+                        flush_semantic()
+                else:
+                    frame = sorter.grab_video_frame(filepath, 0.5)
+                    if frame is not None:
+                        emb = semantic_engine.embed_pil(frame)
+                        if emb:
+                            session.add(SemanticEmbedding(media_id=media_id, embedding_json=emb))
 
+            # ── Faces / destination ──────────────────────────────────
             if do_faces:
+                fut = cpu_pool.submit(
+                    sorter.extract_faces_deepface if media_type == 'photo' else sorter.extract_faces_deepface_video,
+                    filepath)
                 pending_faces.append({
-                    "media_id": new_media.id,
-                    "filepath": filepath,
-                    "media_type": media_type,
-                    "embeddings_future": faces_future,
-                    "dt": dt,
-                    "loc_str": loc_str,
-                    "filename": new_media.filename,
+                    "media_id": media_id, "filepath": filepath, "media_type": media_type,
+                    "future": fut, "dt": dt, "loc_str": loc_str, "filename": new_media.filename,
                 })
+            elif dest_dir:
+                final_path = compute_destination_path(
+                    filepath, dest_dir, dt, loc_str, [], do_date, do_location, do_faces, proposed_ext
+                )
+                if final_path != filepath:
+                    pending_exports.append((media_id, filepath, final_path,
+                                            io_pool.submit(execute_physical_export, filepath, final_path,
+                                                           action, recovery_mode)))
 
-            io_pool.submit(create_thumbnail, filepath, media_type, new_media.id)
-
-            # Commit every BATCH_SIZE items to keep transactions short
             if added % BATCH_SIZE == 0:
                 try:
                     session.commit()
@@ -499,78 +795,100 @@ def scan_directory(
                     errors += 1
 
         # ── Flush remaining semantic work ────────────────────────────
+        if progress_callback and pending_semantic:
+            progress_callback(0.9, "Computing search embeddings…")
         flush_semantic()
         try:
             session.commit()
         except Exception as exc:
             log.error("Final commit failed: %s", exc)
             session.rollback()
+            errors += 1
 
-        # ── Global face clustering ───────────────────────────────────
+        # ── Face identity assignment ─────────────────────────────────
         if do_faces and pending_faces:
             if progress_callback:
-                progress_callback(0.92, "Clustering faces (using all available CPU)…")
-            log.info("Clustering %d face records across %d files.",
-                     sum(1 for pf in pending_faces if pf.get("embeddings_future")), len(pending_faces))
-
-            all_face_embeddings = []
-            embedding_to_idx = []
-
+                progress_callback(0.92, "Recognising faces…")
+            all_embs, owner = [], []
             for pidx, pf in enumerate(pending_faces):
-                fut = pf["embeddings_future"]
                 try:
-                    pf["embeddings"] = fut.result() if fut else []
+                    embs = pf["future"].result() or []
                 except Exception as exc:
-                    log.warning("Face future failed for %s: %s", pf["filepath"], exc)
-                    pf["embeddings"] = []
-                for emb in pf["embeddings"]:
-                    all_face_embeddings.append(emb)
-                    embedding_to_idx.append(pidx)
+                    log.warning("Face extraction failed for %s: %s", pf["filepath"], exc)
+                    embs = []
+                for e in embs:
+                    all_embs.append(e)
+                    owner.append(pidx)
+            log.info("Assigning identities to %d faces across %d files.", len(all_embs), len(pending_faces))
 
-            global_labels = sorter.group_faces(all_face_embeddings) if all_face_embeddings else []
+            try:
+                labels = assign_face_labels(session, all_embs)
+            except Exception as exc:
+                log.error("Face labelling failed: %s", exc)
+                labels = ["Unknown"] * len(all_embs)
+
+            per_file = {}
+            for e, pidx, lbl in zip(all_embs, owner, labels):
+                pf = pending_faces[pidx]
+                session.add(FaceLink(media_id=pf["media_id"], person_label=lbl,
+                                     embedding_json=json.dumps([round(float(x), 6) for x in e])))
+                per_file.setdefault(pidx, [])
+                if lbl not in per_file[pidx]:
+                    per_file[pidx].append(lbl)
 
             for pidx, pf in enumerate(pending_faces):
-                labels_for_file = [
-                    global_labels[ei]
-                    for ei, mapped in enumerate(embedding_to_idx)
-                    if mapped == pidx
-                ]
-                face_labels = []
-                for lbl in set(labels_for_file):
-                    label_str = f"Person_{lbl}" if lbl != -1 else "Unknown"
-                    session.add(FaceLink(media_id=pf["media_id"], person_label=label_str))
-                    face_labels.append(label_str)
-
-                io_pool.submit(write_xmp_sidecar, pf["filepath"], face_labels, pf["loc_str"], pf["dt"])
-
+                face_labels = per_file.get(pidx, [])
+                named = [l for l in face_labels if l != "Unknown"] or face_labels
                 if dest_dir:
                     p_ext = os.path.splitext(pf["filename"])[1] if pf["filename"] else None
                     final_path = compute_destination_path(
                         pf["filepath"], dest_dir, pf["dt"], pf["loc_str"],
-                        face_labels, do_date, do_location, do_faces, p_ext
+                        named, do_date, do_location, do_faces, p_ext
                     )
-                    if pf["filepath"] != final_path:
-                        media_obj = session.get(Media, pf["media_id"])
-                        if media_obj:
-                            media_obj.filepath = final_path
-                        fut = io_pool.submit(execute_physical_export, pf["filepath"], final_path, action, recovery_mode)
-                        active_copies.append(fut)
+                    if final_path != pf["filepath"]:
+                        pending_exports.append((pf["media_id"], pf["filepath"], final_path,
+                                                io_pool.submit(execute_physical_export, pf["filepath"],
+                                                               final_path, action, recovery_mode)))
 
             try:
                 session.commit()
             except Exception as exc:
-                log.error("Face-cluster commit failed: %s", exc)
+                log.error("Face commit failed: %s", exc)
                 session.rollback()
+                errors += 1
 
-        if progress_callback and active_copies:
-            progress_callback(0.98, "Waiting for file copies to finish…")
-
-        for fut in active_copies:
+        # ── Settle physical exports and point the DB at real files ───
+        if progress_callback and pending_exports:
+            progress_callback(0.97, "Finishing file copies…")
+        for media_id, src, intended, fut in pending_exports:
             try:
-                fut.result()
+                actual = fut.result()
             except Exception as exc:
                 log.error("Copy future raised: %s", exc)
+                actual = src
+            if actual != intended and actual == src:
                 errors += 1
+            if actual != src:
+                m = session.get(Media, media_id)
+                if m:
+                    # If another record already owns this path (identical file
+                    # already in the library), keep the source path instead.
+                    clash = session.query(Media.id).filter(Media.filepath == actual, Media.id != media_id).first()
+                    if clash is None:
+                        m.filepath = actual
+        try:
+            session.commit()
+        except Exception as exc:
+            log.error("Path update commit failed: %s", exc)
+            session.rollback()
+            errors += 1
+
+        # ── Optional XMP sidecars (written next to the final file) ───
+        if write_xmp:
+            new_rows = session.query(Media).filter(Media.imported_at == now).all()
+            for m in new_rows:
+                io_pool.submit(write_xmp_sidecar, m.filepath, None, m.location_str, m.date_taken,
+                               None, None, sorted({f.person_label for f in m.faces if f.person_label != "Unknown"}))
 
     session.close()
     log.info("Scan complete: added=%d  skipped=%d  errors=%d", added, skipped, errors)
@@ -582,7 +900,8 @@ def scan_directory(
     if errors:
         msg += f" {errors} errors — see aiphotomgr.log for details."
 
-    return {"status": "success" if not errors else "partial", "message": msg, "added": added, "skipped": skipped, "errors": errors}
+    return {"status": "success" if not errors else "partial", "message": msg,
+            "added": added, "skipped": skipped, "errors": errors}
 
 
 # ── Maintenance helpers ───────────────────────────────────────────────
@@ -608,14 +927,26 @@ def check_library_health(progress_callback=None):
         session.close()
 
 
+def _remove_thumbs(media_ids):
+    for mid in media_ids:
+        try:
+            os.remove(thumb_path_for(mid))
+        except OSError:
+            pass
+
+
 def purge_missing_records(media_ids: list):
-    """Remove DB records (and related face/embedding rows) for the given media IDs."""
+    """Remove DB records (and related face/embedding/album rows) for the given media IDs."""
     if not media_ids:
         return 0
     session = SessionLocal()
     try:
-        deleted = session.query(Media).filter(Media.id.in_(media_ids)).delete(synchronize_session=False)
+        deleted = 0
+        for i in range(0, len(media_ids), 500):
+            chunk = media_ids[i:i + 500]
+            deleted += session.query(Media).filter(Media.id.in_(chunk)).delete(synchronize_session=False)
         session.commit()
+        _remove_thumbs(media_ids)
         log.info("Purged %d missing-file records from DB.", deleted)
         return deleted
     except Exception as exc:
@@ -627,56 +958,61 @@ def purge_missing_records(media_ids: list):
 
 
 def rebuild_all_thumbnails(progress_callback=None):
-    """Regenerate thumbnails for every media record in the DB. Overwrites existing ones."""
-    import shutil as _sh
-    # Clear cache dir
-    if os.path.exists(_CACHE_DIR):
-        _sh.rmtree(_CACHE_DIR)
+    """Regenerate thumbnails for every media record in the DB (overwrites)."""
     _ensure_dir(_CACHE_DIR)
-
     session = SessionLocal()
     try:
         all_media = session.query(Media.id, Media.filepath, Media.media_type).all()
-        total = len(all_media)
-        done = 0
-        with ThreadPoolExecutor(max_workers=IO_WORKERS) as pool:
-            futures = {
-                pool.submit(create_thumbnail, fpath, mtype, mid): mid
-                for mid, fpath, mtype in all_media
-            }
-            for fut in futures:
-                try:
-                    fut.result()
-                except Exception as exc:
-                    log.debug("Thumbnail rebuild failed for id=%s: %s", futures[fut], exc)
-                done += 1
-                if progress_callback and done % 50 == 0:
-                    progress_callback(done / max(total, 1), f"Rebuilt {done}/{total} thumbnails…")
-        log.info("Thumbnail rebuild complete: %d processed.", total)
-        return total
     finally:
         session.close()
+    total = len(all_media)
+    valid = {f"thumb_{mid}.jpg" for mid, _, _ in all_media}
+    # Drop thumbnails of records that no longer exist.
+    for name in os.listdir(_CACHE_DIR):
+        if name.startswith("thumb_") and name not in valid:
+            try:
+                os.remove(os.path.join(_CACHE_DIR, name))
+            except OSError:
+                pass
+    done = ok = 0
+    with ThreadPoolExecutor(max_workers=IO_WORKERS) as pool:
+        futures = [pool.submit(create_thumbnail, fpath, mtype, mid, None, True)
+                   for mid, fpath, mtype in all_media]
+        for fut in futures:
+            try:
+                if fut.result():
+                    ok += 1
+            except Exception as exc:
+                log.debug("Thumbnail rebuild failed: %s", exc)
+            done += 1
+            if progress_callback and done % 50 == 0:
+                progress_callback(done / max(total, 1), f"Rebuilt {done}/{total} thumbnails…")
+    log.info("Thumbnail rebuild complete: %d/%d succeeded.", ok, total)
+    return ok
 
 
 def cleanup_orphaned_records():
     """
-    Remove SemanticEmbedding and FaceLink rows whose parent Media no longer exists.
-    Returns (embeddings_removed, facelinks_removed).
+    Remove SemanticEmbedding and FaceLink rows whose parent Media no longer
+    exists (including rows with a NULL media_id). Returns (emb, faces) removed.
     """
+    from database import AlbumMedia
     session = SessionLocal()
     try:
-        valid_ids = {r[0] for r in session.query(Media.id).all()}
-
+        media_ids = session.query(Media.id)
         emb_del = (
             session.query(SemanticEmbedding)
-            .filter(~SemanticEmbedding.media_id.in_(valid_ids))
+            .filter(SemanticEmbedding.media_id.is_(None) | ~SemanticEmbedding.media_id.in_(media_ids))
             .delete(synchronize_session=False)
         )
         face_del = (
             session.query(FaceLink)
-            .filter(~FaceLink.media_id.in_(valid_ids))
+            .filter(FaceLink.media_id.is_(None) | ~FaceLink.media_id.in_(media_ids))
             .delete(synchronize_session=False)
         )
+        session.query(AlbumMedia).filter(
+            AlbumMedia.media_id.is_(None) | ~AlbumMedia.media_id.in_(media_ids)
+        ).delete(synchronize_session=False)
         session.commit()
         log.info("Orphan cleanup: %d embeddings, %d face links removed.", emb_del, face_del)
         return emb_del, face_del
@@ -690,6 +1026,8 @@ def cleanup_orphaned_records():
 
 def merge_person_labels(source_label: str, target_label: str):
     """Rename all FaceLink rows with source_label to target_label (merge two people)."""
+    source_label = (source_label or "").strip()
+    target_label = (target_label or "").strip()
     if not source_label or not target_label or source_label == target_label:
         return 0
     session = SessionLocal()
@@ -710,10 +1048,23 @@ def merge_person_labels(source_label: str, target_label: str):
         session.close()
 
 
+def _popcount64(x: np.ndarray) -> np.ndarray:
+    """Vectorised popcount for uint64 arrays."""
+    x = x - ((x >> np.uint64(1)) & np.uint64(0x5555555555555555))
+    x = (x & np.uint64(0x3333333333333333)) + ((x >> np.uint64(2)) & np.uint64(0x3333333333333333))
+    x = (x + (x >> np.uint64(4))) & np.uint64(0x0F0F0F0F0F0F0F0F)
+    return ((x * np.uint64(0x0101010101010101)) >> np.uint64(56)).astype(np.uint8)
+
+
 def find_duplicate_groups(threshold: int = None):
     """
     Find groups of near-duplicate photos using pHash hamming distance.
-    Returns a list of groups; each group is a list of dicts with media info.
+
+    Vectorised (numpy XOR + popcount) and grouped with union-find so the
+    result is the same regardless of row order. Exact byte-identical copies
+    always group together, even without a pHash.
+    Returns a list of groups; each group is a list of dicts with media info,
+    best candidate to keep first (highest resolution, then largest file).
     """
     from config import DUPLICATE_PHASH_THRESHOLD
     if threshold is None:
@@ -722,76 +1073,103 @@ def find_duplicate_groups(threshold: int = None):
     session = SessionLocal()
     try:
         rows = session.query(
-            Media.id, Media.filename, Media.filepath,
-            Media.phash, Media.filesize_bytes, Media.date_taken,
-        ).filter(Media.phash.isnot(None), Media.media_type == 'photo').all()
+            Media.id, Media.filename, Media.filepath, Media.phash, Media.content_hash,
+            Media.filesize_bytes, Media.date_taken, Media.width, Media.height, Media.rating,
+        ).filter(Media.media_type == 'photo').all()
     finally:
         session.close()
 
-    # Parse hashes
-    parsed = []
-    for row in rows:
-        try:
-            h = imagehash.hex_to_hash(row.phash)
-            parsed.append((row, h))
-        except Exception:
-            pass
+    n = len(rows)
+    parent = list(range(n))
 
-    visited: set = set()
-    groups = []
-    for i, (row_i, hash_i) in enumerate(parsed):
-        if row_i.id in visited:
-            continue
-        group = [row_i]
-        for j, (row_j, hash_j) in enumerate(parsed):
-            if i == j or row_j.id in visited:
+    def find(a):
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    # Exact duplicates by content hash
+    by_hash = {}
+    for i, r in enumerate(rows):
+        if r.content_hash:
+            if r.content_hash in by_hash:
+                union(by_hash[r.content_hash], i)
+            else:
+                by_hash[r.content_hash] = i
+
+    # Near duplicates by pHash
+    idx, vals = [], []
+    for i, r in enumerate(rows):
+        if r.phash:
+            try:
+                vals.append(int(r.phash, 16))
+                idx.append(i)
+            except ValueError:
                 continue
-            if (hash_i - hash_j) <= threshold:
-                group.append(row_j)
-                visited.add(row_j.id)
-        if len(group) > 1:
-            visited.add(row_i.id)
-            groups.append([
-                {
-                    "id":       r.id,
-                    "filename": r.filename,
-                    "filepath": r.filepath,
-                    "size":     r.filesize_bytes or 0,
-                    "date":     r.date_taken,
-                }
-                for r in group
-            ])
+    if vals:
+        h = np.asarray(vals, dtype=np.uint64)
+        block = 2048
+        for start in range(0, len(h), block):
+            part = h[start:start + block]
+            dist = _popcount64(part[:, None] ^ h[None, :])
+            ii, jj = np.nonzero(dist <= threshold)
+            for a, b in zip(ii, jj):
+                a_g = start + int(a)
+                if a_g < b:
+                    union(idx[a_g], idx[int(b)])
 
+    clusters = {}
+    for i in range(n):
+        clusters.setdefault(find(i), []).append(i)
+
+    groups = []
+    for members in clusters.values():
+        if len(members) < 2:
+            continue
+        items = [{
+            "id": rows[i].id,
+            "filename": rows[i].filename,
+            "filepath": rows[i].filepath,
+            "size": rows[i].filesize_bytes or 0,
+            "date": rows[i].date_taken,
+            "pixels": (rows[i].width or 0) * (rows[i].height or 0),
+            "rating": rows[i].rating or 0,
+            "exact": bool(rows[i].content_hash) and sum(
+                1 for j in members if rows[j].content_hash == rows[i].content_hash) > 1,
+        } for i in members]
+        items.sort(key=lambda d: (d["rating"], d["pixels"], d["size"]), reverse=True)
+        groups.append(items)
+    groups.sort(key=len, reverse=True)
     log.info("Duplicate scan: %d groups found (threshold=%d).", len(groups), threshold)
     return groups
 
 
 def delete_media_record(media_id: int, delete_file: bool = False) -> bool:
-    """Remove a Media record (and related rows) from the DB. Optionally delete the file."""
+    """
+    Remove a Media record (and related rows) from the library.
+    With delete_file=True the file and its sidecar go to the Recycle Bin /
+    app trash — they are never permanently deleted.
+    """
     session = SessionLocal()
     try:
         media = session.get(Media, media_id)
         if not media:
             return False
         fpath = media.filepath
+        if delete_file and os.path.exists(fpath):
+            if not send_to_trash(fpath):
+                return False   # keep the record if the file couldn't be trashed
+            for sc in _sidecars_for(fpath):
+                send_to_trash(sc)
         session.delete(media)
         session.commit()
-        if delete_file and os.path.exists(fpath):
-            try:
-                os.remove(fpath)
-                xmp = fpath + ".xmp"
-                if os.path.exists(xmp):
-                    os.remove(xmp)
-            except OSError as exc:
-                log.warning("Could not delete file %s: %s", fpath, exc)
-        # Remove thumbnail
-        thumb = os.path.join(_CACHE_DIR, f"thumb_{media_id}.jpg")
-        if os.path.exists(thumb):
-            try:
-                os.remove(thumb)
-            except OSError:
-                pass
-        log.info("Deleted media_id=%d  file_deleted=%s", media_id, delete_file)
+        _remove_thumbs([media_id])
+        log.info("Deleted media_id=%d  file_trashed=%s", media_id, delete_file)
         return True
     except Exception as exc:
         session.rollback()
@@ -804,11 +1182,12 @@ def delete_media_record(media_id: int, delete_file: bool = False) -> bool:
 def create_smart_albums(progress_callback=None) -> dict:
     """
     Auto-generate two album types:
-      • Event albums  — photos clustered by date proximity + location
+      • Event albums  — photos clustered by time proximity + location
       • Person albums — one album per person with >= ALBUM_PERSON_MIN appearances
-    Returns {"event": N, "person": M} counts of albums created/updated.
+    Re-running is idempotent: event albums are regenerated, person albums are
+    synced. Custom (user-made) albums are never touched.
+    Returns {"event": N, "person": M} counts of albums now present.
     """
-    from datetime import timedelta
     from config import ALBUM_MIN_PHOTOS, ALBUM_EVENT_GAP_DAYS, ALBUM_PERSON_MIN
     from database import Album, AlbumMedia
 
@@ -819,13 +1198,13 @@ def create_smart_albums(progress_callback=None) -> dict:
             progress_callback(0.05, "Building person albums…")
 
         person_counts = (
-            session.query(FaceLink.person_label, func_count(FaceLink.id))
+            session.query(FaceLink.person_label, func_count(_sa_func.distinct(FaceLink.media_id)))
             .group_by(FaceLink.person_label)
-            .having(func_count(FaceLink.id) >= ALBUM_PERSON_MIN)
+            .having(func_count(_sa_func.distinct(FaceLink.media_id)) >= ALBUM_PERSON_MIN)
             .all()
         )
-        person_albums_created = 0
-        for label, count in person_counts:
+        person_albums = 0
+        for label, _count in person_counts:
             if label == "Unknown":
                 continue
             album_name = f"👤 {label}"
@@ -836,22 +1215,24 @@ def create_smart_albums(progress_callback=None) -> dict:
                               created_at=datetime.now())
                 session.add(album)
                 session.flush()
-                person_albums_created += 1
+            person_albums += 1
 
-            # Sync membership
-            media_ids = {
-                r[0] for r in
-                session.query(FaceLink.media_id).filter(FaceLink.person_label == label).all()
-            }
-            existing_ids = {r[0] for r in session.query(AlbumMedia.media_id).filter_by(album_id=album.id).all()}
+            media_ids = {r[0] for r in
+                         session.query(FaceLink.media_id).filter(FaceLink.person_label == label).distinct()}
+            existing_ids = {r[0] for r in session.query(AlbumMedia.media_id).filter_by(album_id=album.id)}
             for mid in media_ids - existing_ids:
                 session.add(AlbumMedia(album_id=album.id, media_id=mid))
-
+            stale = existing_ids - media_ids
+            if stale:
+                session.query(AlbumMedia).filter(AlbumMedia.album_id == album.id,
+                                                 AlbumMedia.media_id.in_(stale)).delete(synchronize_session=False)
         session.commit()
 
-        # ── Event albums ──────────────────────────────────────────────
+        # ── Event albums (regenerated from scratch) ───────────────────
         if progress_callback:
             progress_callback(0.3, "Building event albums…")
+        session.query(Album).filter(Album.album_type == 'event').delete(synchronize_session=False)
+        session.flush()
 
         photos = (
             session.query(Media)
@@ -860,14 +1241,10 @@ def create_smart_albums(progress_callback=None) -> dict:
             .all()
         )
 
-        # Cluster: new event when gap > ALBUM_EVENT_GAP_DAYS OR location changes
-        events = []
-        current_event = []
-        prev_date = None
-        prev_loc  = None
-
+        events, current_event = [], []
+        prev_date = prev_loc = None
         for photo in photos:
-            dt  = photo.date_taken
+            dt = photo.date_taken
             loc = photo.location_str or "Unknown_Location"
             if prev_date is None:
                 current_event.append(photo)
@@ -881,48 +1258,45 @@ def create_smart_albums(progress_callback=None) -> dict:
                 else:
                     current_event.append(photo)
             prev_date = dt
-            prev_loc  = loc
-
+            if loc != "Unknown_Location":
+                prev_loc = loc
         if len(current_event) >= ALBUM_MIN_PHOTOS:
             events.append(current_event)
 
-        event_albums_created = 0
+        used_names = {n for (n,) in session.query(Album.name)}
         for idx, event_photos in enumerate(events):
             if progress_callback and idx % 10 == 0:
                 progress_callback(0.3 + 0.65 * idx / max(len(events), 1), f"Event album {idx+1}/{len(events)}…")
-
-            first = event_photos[0]
-            loc_str = first.location_str or "Unknown"
-            # Strip country code for cleaner name
-            city = loc_str.split("_")[0] if "_" in loc_str else loc_str
-            month_str = first.date_taken.strftime("%b %Y")
-            album_name = f"📅 {city} — {month_str}"
-
-            # Deduplicate album names (same city+month → append count)
-            base_name = album_name
-            suffix = 2
-            while session.query(Album).filter_by(name=album_name).first():
+            first, last = event_photos[0], event_photos[-1]
+            loc_str = next((p.location_str for p in event_photos
+                            if p.location_str and p.location_str != "Unknown_Location"), None)
+            city = loc_str.split("_")[0] if loc_str else None
+            if first.date_taken.date() == last.date_taken.date():
+                when = first.date_taken.strftime("%d %b %Y")
+            else:
+                when = f"{first.date_taken.strftime('%d %b')} – {last.date_taken.strftime('%d %b %Y')}"
+            base_name = f"📅 {city + ' — ' if city else ''}{when}"
+            album_name, suffix = base_name, 2
+            while album_name in used_names:
                 album_name = f"{base_name} ({suffix})"
                 suffix += 1
+            used_names.add(album_name)
 
             album = Album(
-                name=album_name,
-                album_type='event',
-                description=f"{len(event_photos)} photos · {first.date_taken.strftime('%d %b')} – {event_photos[-1].date_taken.strftime('%d %b %Y')}",
-                cover_media_id=first.id,
+                name=album_name, album_type='event',
+                description=f"{len(event_photos)} photos",
+                cover_media_id=max(event_photos, key=lambda p: (p.rating or 0, p.is_favorite or 0)).id,
                 created_at=datetime.now(),
             )
             session.add(album)
             session.flush()
-            for photo in event_photos:
-                session.add(AlbumMedia(album_id=album.id, media_id=photo.id))
-            event_albums_created += 1
+            session.add_all([AlbumMedia(album_id=album.id, media_id=p.id) for p in event_photos])
 
         session.commit()
         if progress_callback:
             progress_callback(1.0, "Albums ready.")
-        log.info("Smart albums: %d event, %d person albums created.", event_albums_created, person_albums_created)
-        return {"event": event_albums_created, "person": person_albums_created}
+        log.info("Smart albums: %d event, %d person albums.", len(events), person_albums)
+        return {"event": len(events), "person": person_albums}
 
     except Exception as exc:
         session.rollback()
@@ -934,47 +1308,91 @@ def create_smart_albums(progress_callback=None) -> dict:
 
 def export_privacy_copies(media_ids: list, dest_dir: str, progress_callback=None) -> dict:
     """
-    Export selected media to dest_dir with all EXIF/GPS metadata stripped.
+    Export selected photos to dest_dir with all EXIF/GPS/XMP metadata stripped.
 
-    Photos are re-encoded without metadata; videos are copied verbatim (and
-    counted under 'videos_copied' since their metadata cannot be stripped here).
-    Returns a summary dict: {stripped, videos_copied, failed, dest}.
+    Photos are re-encoded without metadata. Videos are *skipped* (their
+    container metadata, including GPS, can't be stripped here) and counted in
+    'videos_skipped'. A photo that fails to strip is never copied as-is.
+    Returns {stripped, videos_skipped, failed, dest}.
     """
-    dest_dir = validate_path(dest_dir, "export folder")
+    dest_dir = validate_path(dest_dir, "Export folder")
     _ensure_dir(dest_dir)
 
     session = SessionLocal()
     try:
-        rows = session.query(Media.id, Media.filename, Media.filepath).filter(
-            Media.id.in_(media_ids)
-        ).all()
+        rows = []
+        for i in range(0, len(media_ids), 500):
+            rows += session.query(Media.id, Media.filename, Media.filepath, Media.media_type).filter(
+                Media.id.in_(media_ids[i:i + 500])).all()
     finally:
         session.close()
 
-    stripped = videos_copied = failed = 0
+    stripped = videos_skipped = failed = 0
     total = len(rows) or 1
     for i, row in enumerate(rows):
-        if not os.path.exists(row.filepath):
+        if row.media_type == 'video' or os.path.splitext(row.filepath)[1].lower() in VIDEO_EXTENSIONS:
+            videos_skipped += 1
+        elif not os.path.exists(row.filepath):
             failed += 1
-            continue
-        out_path = safe_dest_path(dest_dir, row.filename)
-        try:
-            ok = sorter.strip_metadata_copy(row.filepath, out_path)
-            if ok:
-                stripped += 1
-            elif os.path.exists(out_path):
-                videos_copied += 1
-            else:
+        else:
+            out_path = safe_dest_path(dest_dir, row.filename)
+            try:
+                if sorter.strip_metadata_copy(row.filepath, out_path):
+                    stripped += 1
+                else:
+                    failed += 1
+            except Exception as exc:
+                log.error("Privacy export failed for %s: %s", row.filepath, exc)
                 failed += 1
-        except Exception as exc:
-            log.error("Privacy export failed for %s: %s", row.filepath, exc)
-            failed += 1
         if progress_callback:
             progress_callback((i + 1) / total, f"Exported {i + 1}/{len(rows)}…")
 
-    log.info("Privacy export: %d stripped, %d videos copied, %d failed → %s",
-             stripped, videos_copied, failed, dest_dir)
-    return {"stripped": stripped, "videos_copied": videos_copied,
-            "failed": failed, "dest": dest_dir}
+    log.info("Privacy export: %d stripped, %d videos skipped, %d failed → %s",
+             stripped, videos_skipped, failed, dest_dir)
+    return {"stripped": stripped, "videos_skipped": videos_skipped,
+            "videos_copied": 0, "failed": failed, "dest": dest_dir}
 
 
+def export_album_zip(media_ids: list, zip_path: str, strip_metadata: bool = False) -> dict:
+    """Export the given items into a ZIP archive (optionally metadata-stripped)."""
+    import tempfile
+    import zipfile
+    session = SessionLocal()
+    try:
+        rows = session.query(Media.filename, Media.filepath, Media.media_type).filter(
+            Media.id.in_(media_ids)).all()
+    finally:
+        session.close()
+    added = failed = 0
+    used = set()
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
+        for fname, fpath, mtype in rows:
+            if not os.path.exists(fpath):
+                failed += 1
+                continue
+            arc = fname
+            n = 2
+            while arc.lower() in used:
+                stem, ext = os.path.splitext(fname)
+                arc = f"{stem}_{n}{ext}"
+                n += 1
+            used.add(arc.lower())
+            try:
+                if strip_metadata:
+                    if mtype == 'video':
+                        failed += 1
+                        continue
+                    with tempfile.TemporaryDirectory() as td:
+                        tmp = os.path.join(td, arc)
+                        if not sorter.strip_metadata_copy(fpath, tmp):
+                            failed += 1
+                            continue
+                        written = [os.path.join(td, f) for f in os.listdir(td)][0]
+                        zf.write(written, os.path.basename(written))
+                else:
+                    zf.write(fpath, arc)
+                added += 1
+            except Exception as exc:
+                log.error("ZIP export failed for %s: %s", fpath, exc)
+                failed += 1
+    return {"added": added, "failed": failed, "path": zip_path}

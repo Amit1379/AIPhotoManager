@@ -6,9 +6,7 @@ thread-local and managed automatically.
 """
 
 import threading
-from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-import os
 
 # Thread-local storage
 _thread_local = threading.local()
@@ -23,12 +21,11 @@ def init_engine():
     global _engine
     with _engine_lock:
         if _engine is None:
-            db_path = os.path.abspath('library.db')
-            _engine = create_engine(
-                f'sqlite:///{db_path}',
-                connect_args={'check_same_thread': False},
-                poolclass=None,  # No connection pooling for SQLite
-            )
+            # Share the backend's engine so the desktop app uses the same DB
+            # file (independent of the working directory), pragmas and schema.
+            from database import engine, init_db
+            init_db()
+            _engine = engine
 
 
 def get_session():

@@ -1,4 +1,4 @@
-﻿# AI Photo Manager 🖼️
+# AI Photo Manager 🖼️
 
 **AI-powered photo library organiser** — sort, search, and manage thousands of photos and videos with face recognition, semantic search, duplicate detection, GPS mapping, and smart albums. Runs entirely on your local machine; no cloud, no subscriptions.
 
@@ -17,13 +17,15 @@
 | 🔍 **Semantic search** | Find photos by description ("sunset on beach") via CLIP |
 | 👤 **Face recognition** | Auto-detect and cluster people using FaceNet |
 | 📍 **GPS map** | Interactive map of all geotagged photos |
-| 🔁 **Duplicate detection** | pHash-based perceptual duplicate finder with side-by-side review |
-| 🏷️ **Bulk tagging** | Tag hundreds of photos at once |
-| 📂 **Smart albums** | Auto-generated albums by event, person, or custom rules |
+| 🔁 **Duplicate detection** | Exact duplicates blocked on import (SHA-256); near-duplicates grouped by pHash for side-by-side review with a suggested keeper |
+| 🏷️ **Keywords & bulk edit** | Keywords, people, rating, location and album membership — one photo or a whole page at once |
+| 🔎 **Viewer** | Full-size view with camera, lens, dimensions, GPS and date details |
+| 📂 **Albums** | Your own albums plus auto-generated event and person albums; export any album as a ZIP |
 | 👀 **Folder watcher** | Auto-import new photos as they arrive |
 | 🩺 **Library health** | Find missing files, orphaned records, broken thumbnails |
 | 🎬 **Video support** | Thumbnails, date, and face extraction from video files |
-| 🗺️ **XMP sidecars** | Adobe-compatible metadata written alongside originals |
+| 🗺️ **XMP sidecars** | Lightroom/digiKam-compatible rating, keywords, people, date and location; sidecars travel with moved files |
+| 🗑️ **Safe by design** | Never overwrites originals, verifies moves by hash, deletes go to the Recycle Bin |
 | ⭐ **Favorites & ratings** | Star your best shots (0–5) and filter to favorites only |
 | 🕒 **Timeline** | Browse your library by year/month with activity charts |
 | 🛡️ **Privacy export** | Export copies with all EXIF/GPS metadata stripped before sharing |
@@ -33,9 +35,11 @@
 
 ## 🔒 Security & Privacy
 
-- **Passphrase app-lock** — PBKDF2-hashed (240k iterations), constant-time verify, escalating brute-force lockout, 15-minute idle auto-lock.
+- **Passphrase app-lock** — PBKDF2-hashed (600k iterations), constant-time verify, escalating brute-force lockout, 15-minute idle auto-lock, no reset from the lock screen.
 - **Loopback-only** — the server binds to `localhost`; never exposed to your network.
-- **No telemetry, no cloud** — usage stats are off and nothing leaves your machine.
+- **No telemetry, no cloud** — usage stats are off; AI models load from the local cache after a one-time download.
+
+How it compares with Lightroom, digiKam, Immich and PhotoPrism: [docs/COMPARISON.md](docs/COMPARISON.md).
 
 See [SECURITY.md](SECURITY.md) for the full security model and the
 reset-passphrase procedure.
@@ -120,6 +124,8 @@ venv/bin/streamlit run app.py
 - In **Import & Sort**, pick a **destination root folder**
 - Choose sort structure: `Year/Month`, `Year`, or flat
 - Click **Sort Selected** — files are copied (not moved) by default
+- Existing files are never overwritten; a different file with the same name
+  gets a `_2` suffix. Moves are verified by checksum before the source is removed.
 
 ### Searching
 - Use the **search bar** at the top of the Photos tab
@@ -132,8 +138,11 @@ venv/bin/streamlit run app.py
 - Click a cluster to name the person — all their photos are collected
 
 ### Duplicate review
-- **Maintenance → Duplicate Review** shows pairs grouped by visual similarity
-- Preview both images side by side, then keep one or both
+- Byte-identical files are skipped automatically on import
+- **Maintenance → Duplicate Review** groups visually similar photos; the best
+  candidate (rating, resolution, size) is marked as the suggested keeper
+- **Remove** forgets an item; with the Recycle Bin toggle on, the file is moved
+  to the Recycle Bin (never permanently deleted)
 
 ### Smart albums
 - **Albums → Generate Smart Albums** creates albums automatically:
@@ -149,6 +158,17 @@ venv/bin/streamlit run app.py
 ### Folder watcher
 - In **Import & Sort → Auto-Import**, enter a folder path and click **Start Watching**
 - New files dropped into that folder are imported automatically within ~10 seconds
+
+### Running the tests
+```bash
+venv\Scripts\pip install -r requirements-dev.txt
+venv\Scripts\python -m pytest
+```
+Tests use a temporary data folder (`AIPM_DATA_DIR`) and never touch your library.
+
+### Data location
+By default the library (`library.db`), thumbnails (`.cache/`), the lock file
+and logs live in the program folder. Set `AIPM_DATA_DIR` to keep them elsewhere.
 
 ---
 
@@ -205,10 +225,9 @@ Contributions are welcome! Please:
 
 ### Ideas for contributions
 - [ ] Google Photos / iCloud import connector
-- [ ] HEIC thumbnail support on Windows
-- [ ] Timeline view (photo strip by date)
-- [ ] Face naming with manual correction UI
-- [ ] Export album as ZIP
+- [ ] Bundle `pillow-heif` / `rawpy` for HEIC and RAW previews out of the box
+- [ ] Hierarchical keywords and saved searches
+- [ ] Face-crop review grid for correcting recognitions
 - [ ] Dark/light theme toggle
 
 ---

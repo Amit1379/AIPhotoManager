@@ -1,7 +1,74 @@
-﻿# Changelog
+# Changelog
 
 All notable changes to AI Photo Manager are documented here.  
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
+
+---
+
+## [1.2.0] — 2026-12-21
+
+A hardening release after benchmarking against Lightroom Classic, digiKam,
+Immich and PhotoPrism. See `docs/COMPARISON.md` for the full review.
+
+### Security
+- **Fixed lock bypass:** the lock screen's "Reset lock" button let anyone
+  remove the passphrase and get in. Reset now requires deleting the credential
+  file on disk. The desktop login no longer accepts on Enter without verifying.
+- PBKDF2 raised to 600,000 iterations (OWASP 2023); older hashes are upgraded
+  transparently on the next successful login.
+- `set_passphrase` refuses to overwrite an existing passphrase; disabling the
+  lock requires the current passphrase; a session that skipped setup is locked
+  once any passphrase exists.
+- Credential file writes are serialised, fsync'd and created owner-only.
+- Lockout capped at 1 hour; hint may not contain the passphrase.
+- Stack traces and the developer toolbar are hidden in the UI.
+
+### Fixed — data safety
+- Move/copy no longer treats "same size" as "same file": identity is checked by
+  SHA-256, so a different photo with the same name and size is never deleted
+  or skipped. Cross-volume moves are copy → verify → delete.
+- Exact duplicates are detected by content hash instead of pHash equality,
+  which silently dropped distinct burst shots.
+- Deleting files sends them to the Recycle Bin (or app `.trash/`), never
+  permanently.
+- **Privacy export** no longer falls back to copying the original (with GPS)
+  when re-encoding fails; videos are skipped instead of copied with metadata.
+  Exports are rotated upright.
+- Foreign keys are enforced, so purges cascade instead of leaving orphans.
+- Library reset closes DB connections and removes WAL/SHM files.
+
+### Fixed — correctness
+- **Semantic search was broken** with transformers 5 (no embeddings were ever
+  stored, while the UI reported success). Fixed, with a regression test.
+- New items had `id=None` until a batch flush, so faces, embeddings and
+  thumbnails could be attached to nothing.
+- Capture dates now keep the full timestamp and prefer `DateTimeOriginal`;
+  video dates come from the MP4/MOV header.
+- Face labels no longer restart at `Person_0` on every import: new faces are
+  matched against known people and new clusters get unique numbers.
+- Image files are closed after reading (moves no longer fail on Windows).
+- Re-running smart albums no longer duplicates every event album.
+- GPS parsing rejects malformed and (0,0) fixes; hemisphere handling hardened.
+- Backfill reports what it actually stored and skips missing files.
+
+### Added
+- Full-size viewer with an EXIF/info panel.
+- Keywords (edit, filter, bulk add) written to XMP `dc:subject`.
+- Manual albums: create, add from bulk actions, remove, export as ZIP
+  (optionally metadata-stripped).
+- Sort options, minimum-rating and camera filters; bulk rating / trash.
+- Camera make/model, lens, dimensions and import time stored per item.
+- XMP sidecars include rating and people; sidecars travel with moved files;
+  writing sidecars on import is now opt-in.
+- RAW/HEIC/AVIF indexing (previews with optional `rawpy` / `pillow-heif`).
+- `AIPM_DATA_DIR` environment variable to keep data outside the program folder.
+- Test suite (65 tests incl. headless UI tests) and a CI workflow.
+
+### Performance
+- Semantic search uses a cached numpy matrix instead of parsing every
+  embedding per query; text embeddings are cached.
+- Duplicate finder is vectorised (XOR + popcount) with union-find grouping.
+- CLIP model loads from the local cache without network round-trips.
 
 ---
 

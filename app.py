@@ -4,7 +4,6 @@ import shutil
 from datetime import datetime, date
 
 import altair as alt
-import numpy as np
 import pandas as pd
 import streamlit as st
 from sqlalchemy import extract, func, distinct, text
@@ -14,14 +13,14 @@ import backfill
 import watcher as _watcher
 import auth_gate
 from app_logger import get_logger
-from config import PAGE_SIZE, SEMANTIC_THRESHOLD
-from database import SessionLocal, Media, FaceLink, SemanticEmbedding, AuditLog, Album, AlbumMedia, init_db, _PROJECT_DIR
-from semantic import SemanticEngine
+from config import PAGE_SIZE, SEMANTIC_THRESHOLD, DATA_DIR, WRITE_XMP_ON_IMPORT
+from database import (SessionLocal, Media, FaceLink, SemanticEmbedding, AuditLog, Album,
+                      AlbumMedia, init_db, reset_database)
+from semantic import SemanticEngine, EmbeddingIndex
 
 log = get_logger(__name__)
 
-_CACHE_DIR = os.path.join(_PROJECT_DIR, ".cache")
-_DB_PATH = os.path.join(_PROJECT_DIR, "library.db")
+_CACHE_DIR = os.path.join(DATA_DIR, ".cache")
 
 init_db()
 
@@ -60,6 +59,16 @@ def get_semantic_engine():
 
 sem_engine = get_semantic_engine()
 
+
+@st.cache_resource
+def get_embedding_index():
+    return EmbeddingIndex()
+
+
+@st.cache_data(ttl=600, show_spinner=False, max_entries=64)
+def _text_embedding(q: str):
+    return sem_engine.get_text_embedding(q) if sem_engine else None
+
 # Kick off background CLIP backfill once per process (no-op if already done)
 backfill.ensure_started(sem_engine)
 
@@ -76,7 +85,7 @@ def format_size(b):
 
 def _write_audit(session, operation: str, detail: str):
     try:
-        session.add(AuditLog(timestamp=datetime.utcnow(), operation=operation, detail=detail))
+        session.add(AuditLog(timestamp=datetime.now(), operation=operation, detail=detail))
         session.commit()
     except Exception as exc:
         log.warning("Audit log write failed: %s", exc)
@@ -85,10 +94,110 @@ def _write_audit(session, operation: str, detail: str):
 def _validate_dir_input(path: str, label: str):
     if not path or not path.strip():
         return None, f"{label} is required."
-    resolved = os.path.realpath(os.path.abspath(path.strip()))
-    if not os.path.exists(resolved):
-        return None, f"{label} does not exist: {resolved!r}"
+    resolved = os.path.realpath(os.path.abspath(path.strip().strip('"')))
+    if not os.path.isdir(resolved):
+        return None, f"{label} is not an existing folder: {resolved!r}"
     return resolved, None
+
+
+def _thumb(media_id):
+    return os.path.join(_CACHE_DIR, f"thumb_{media_id}.jpg")
+
+
+def _show_image(media, **kw):
+    """Thumbnail if cached, else the original; never raises."""
+    tp = _thumb(media.id)
+    try:
+        if os.path.exists(tp):
+            st.image(tp, width="stretch", **kw)
+        elif media.media_type == 'photo' and os.path.exists(media.filepath):
+            st.image(media.filepath, width="stretch", **kw)
+        else:
+            st.caption("🖼️ preview unavailable")
+    except Exception:
+        st.caption("🖼️ preview unavailable")
+
+
+def _get_tags(media) -> list:
+    try:
+        tags = json.loads(media.tags) if media.tags else []
+        return [str(t) for t in tags if str(t).strip()]
+    except (ValueError, TypeError):
+        return [t.strip() for t in str(media.tags).split(",") if t.strip()]
+
+
+def _set_tags(media, tags):
+    clean = list(dict.fromkeys(t.strip() for t in tags if t and t.strip()))
+    media.tags = json.dumps(clean) if clean else None
+
+
+def _people_of(media) -> list:
+    return list(dict.fromkeys(f.person_label for f in media.faces))
+
+
+def _set_people(session, media, labels):
+    """
+    Make the photo's people exactly `labels` while keeping face embeddings:
+    rows for kept names stay untouched, removed names are deleted, new names
+    are added as manual tags.
+    """
+    wanted = list(dict.fromkeys(l.strip() for l in labels if l.strip()))
+    for f in list(media.faces):
+        if f.person_label not in wanted:
+            session.delete(f)
+    have = {f.person_label for f in media.faces if f.person_label in wanted}
+    for lbl in wanted:
+        if lbl not in have:
+            session.add(FaceLink(media_id=media.id, person_label=lbl))
+
+
+def _write_sidecar(media):
+    return scanner.write_xmp_sidecar(
+        media.filepath, location=media.location_str, date_taken=media.date_taken,
+        description=media.description, rating=media.rating,
+        people=[p for p in _people_of(media) if p != "Unknown"], keywords=_get_tags(media),
+    )
+
+
+@st.dialog("Photo details", width="large")
+def _viewer(media_id: int):
+    s = SessionLocal()
+    try:
+        m = s.get(Media, media_id)
+        if not m:
+            st.error("Item no longer exists.")
+            return
+        if m.media_type == 'video':
+            if os.path.exists(m.filepath):
+                st.video(m.filepath)
+        else:
+            try:
+                from PIL import ImageOps
+                import extractors
+                with extractors.open_image(m.filepath) as im:
+                    im.draft('RGB', (2400, 2400))
+                    im = ImageOps.exif_transpose(im)
+                    im.thumbnail((2400, 2400))
+                    st.image(im.convert("RGB"), width="stretch")
+            except Exception:
+                _show_image(m)
+        info = {
+            "File": m.filename,
+            "Path": m.filepath,
+            "Taken": m.date_taken.strftime("%Y-%m-%d %H:%M:%S") if m.date_taken else "—",
+            "Camera": " ".join(x for x in (m.camera_make, m.camera_model) if x) or "—",
+            "Lens": m.lens_model or "—",
+            "Dimensions": f"{m.width} × {m.height}" if m.width else "—",
+            "Size": format_size(m.filesize_bytes) or "—",
+            "Location": (m.location_str or "—").replace("_", ", "),
+            "GPS": f"{m.lat:.5f}, {m.lon:.5f}" if m.lat is not None else "—",
+            "People": ", ".join(_people_of(m)) or "—",
+            "Keywords": ", ".join(_get_tags(m)) or "—",
+            "Rating": "⭐" * int(m.rating or 0) or "—",
+        }
+        st.table(pd.DataFrame(info.items(), columns=["Field", "Value"]).set_index("Field"))
+    finally:
+        s.close()
 
 
 # ── Sidebar ───────────────────────────────────────────────────────────
@@ -128,7 +237,10 @@ def _sidebar_backfill():
             pct = done / total if total else 0
             st.progress(pct, text=f"CLIP: {done}/{total} photos indexed…")
         elif bf["finished"]:
-            st.success(f"✅ {bf['total']} embeddings ready — semantic search is live.")
+            msg = f"✅ {bf.get('added', 0)} embeddings added — semantic search is live."
+            if bf.get("failed"):
+                msg += f" ({bf['failed']} files unreadable or missing.)"
+            st.success(msg)
         elif bf["error"]:
             st.error(f"Backfill error: {bf['error']}")
 
@@ -165,18 +277,15 @@ with st.sidebar.expander("✏️ Rename Person"):
     if label_list:
         old_name = st.selectbox("Current label:", label_list, key="rename_old")
         new_name = st.text_input("New name:", key="rename_new", placeholder="Mom, Dad, Alex…")
+        if new_name.strip() in label_list and new_name.strip() != old_name:
+            st.caption(f"'{new_name.strip()}' exists — renaming will merge both people.")
         if st.button("Rename", key="rename_btn"):
             if new_name.strip():
-                try:
-                    _ss.query(FaceLink).filter(FaceLink.person_label == old_name).update(
-                        {FaceLink.person_label: new_name.strip()}
-                    )
-                    _write_audit(_ss, "rename", f"{old_name!r} → {new_name.strip()!r}")
-                    st.success(f"Renamed '{old_name}' → '{new_name.strip()}'")
-                    st.rerun()
-                except Exception as exc:
-                    _ss.rollback()
-                    st.error(f"Rename failed: {exc}")
+                n = scanner.merge_person_labels(old_name, new_name.strip())
+                _write_audit(_ss, "rename", f"{old_name!r} → {new_name.strip()!r} ({n} faces)")
+                st.cache_data.clear()
+                st.success(f"Renamed '{old_name}' → '{new_name.strip()}'")
+                st.rerun()
             else:
                 st.error("Enter a name.")
     else:
@@ -208,15 +317,16 @@ with st.sidebar.expander("📋 Recent Activity"):
 
 # ── Danger zone ───────────────────────────────────────────────────────
 with st.sidebar.expander("⚠️ Danger Zone"):
-    st.warning("Permanently deletes the index and all thumbnails.")
+    st.warning("Permanently deletes the library index (tags, ratings, albums, "
+               "people) and all thumbnails. Your photo files are not touched.")
     confirm_reset = st.checkbox("I understand this cannot be undone", key="confirm_reset")
-    if st.button("🗑️ Reset Library", disabled=not confirm_reset):
+    confirm_word = st.text_input("Type RESET to confirm", key="confirm_reset_word")
+    if st.button("🗑️ Reset Library", disabled=not (confirm_reset and confirm_word == "RESET")):
         try:
-            if os.path.exists(_DB_PATH):
-                os.remove(_DB_PATH)
+            reset_database()
             if os.path.exists(_CACHE_DIR):
                 shutil.rmtree(_CACHE_DIR)
-            init_db()
+            st.cache_data.clear()
             log.info("Library reset by user.")
             st.success("Library reset. Refresh the page.")
             st.rerun()
@@ -250,6 +360,24 @@ def _cached_locations():
 
 
 @st.cache_data(ttl=60, show_spinner=False)
+def _cached_cameras():
+    s = SessionLocal()
+    try:
+        return sorted(r[0] for r in s.query(Media.camera_model).distinct() if r[0])
+    finally:
+        s.close()
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _cached_albums():
+    s = SessionLocal()
+    try:
+        return [(a.id, a.name) for a in s.query(Album).order_by(Album.name)]
+    finally:
+        s.close()
+
+
+@st.cache_data(ttl=60, show_spinner=False)
 def _cached_years():
     s = SessionLocal()
     try:
@@ -273,7 +401,7 @@ def render_gallery(prefix, fixed_media_type, session):
         )
     with row1[1]:
         text_filter = st.text_input(
-            "🔤 Filename / Description:", placeholder="partial match…",
+            "🔤 Filename / Description / Keyword:", placeholder="partial match…",
             key=f"{prefix}_text"
         )
     with row1[2]:
@@ -286,15 +414,30 @@ def render_gallery(prefix, fixed_media_type, session):
         month_names = ["All","Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
         month_filter = st.selectbox("Month", month_names, key=f"{prefix}_month")
 
-    favorites_only = st.toggle("⭐ Favorites only", key=f"{prefix}_favonly")
+    row2 = st.columns([1, 1, 1, 1, 2])
+    with row2[0]:
+        favorites_only = st.toggle("⭐ Favorites only", key=f"{prefix}_favonly")
+    with row2[1]:
+        min_rating = st.selectbox("Min rating", [0, 1, 2, 3, 4, 5], key=f"{prefix}_minrate",
+                                  format_func=lambda r: "Any" if r == 0 else "⭐" * r + "+")
+    with row2[2]:
+        camera_filter = st.selectbox("Camera", ["All"] + _cached_cameras(), key=f"{prefix}_cam")
+    with row2[3]:
+        sort_by = st.selectbox("Sort", ["Newest", "Oldest", "Top rated", "Name", "Recently added"],
+                               key=f"{prefix}_sort")
 
     # ── Build DB query ────────────────────────────────────────────────
     query = session.query(Media).filter(Media.media_type == fixed_media_type)
 
     if favorites_only:
         query = query.filter(Media.is_favorite == 1)
+    if min_rating:
+        query = query.filter(Media.rating >= min_rating)
+    if camera_filter != "All":
+        query = query.filter(Media.camera_model == camera_filter)
     if face_filter != "All":
-        query = query.join(FaceLink).filter(FaceLink.person_label == face_filter)
+        query = query.filter(Media.id.in_(
+            session.query(FaceLink.media_id).filter(FaceLink.person_label == face_filter)))
     if location_filter != "All":
         query = query.filter(Media.location_str == location_filter)
     if year_filter != "All":
@@ -304,32 +447,42 @@ def render_gallery(prefix, fixed_media_type, session):
     if text_filter.strip():
         like = f"%{text_filter.strip()}%"
         query = query.filter(
-            Media.filename.ilike(like) | Media.description.ilike(like)
+            Media.filename.ilike(like) | Media.description.ilike(like) | Media.tags.ilike(like)
         )
+
+    order = {
+        "Newest": (Media.date_taken.is_(None), Media.date_taken.desc(), Media.id.desc()),
+        "Oldest": (Media.date_taken.is_(None), Media.date_taken.asc(), Media.id.asc()),
+        "Top rated": (Media.rating.desc(), Media.date_taken.desc()),
+        "Name": (Media.filename.asc(),),
+        "Recently added": (Media.id.desc(),),
+    }[sort_by]
 
     threshold = st.session_state.get("sem_threshold", SEMANTIC_THRESHOLD)
 
     # ── Semantic search or standard listing ───────────────────────────
+    results = None
     if search_q.strip() and sem_engine:
-        all_matches = query.all()
-        q_emb = sem_engine.get_text_embedding(search_q.strip())
-        with_emb = [(r, r.semantic_data.embedding_json) for r in all_matches if r.semantic_data]
-        if with_emb:
-            mat = np.array([json.loads(e) for _, e in with_emb])
-            scores = mat @ q_emb
-            scored = sorted(
-                ((with_emb[i][0], float(scores[i])) for i in range(len(scores))),
-                key=lambda x: x[1], reverse=True
-            )
-            results = [m for m, s in scored if s > threshold]
-        else:
-            results = []
-        total_results = len(results)
+        try:
+            with st.spinner("Searching…"):
+                q_emb = _text_embedding(search_q.strip())
+                allowed = [r[0] for r in query.with_entities(Media.id)]
+                hits = get_embedding_index().search(session, q_emb, threshold, allowed)
+            results = [mid for mid, _ in hits]
+            total_results = len(results)
+            if not total_results and allowed:
+                n_emb = session.query(func.count(SemanticEmbedding.id)).scalar() or 0
+                if n_emb == 0:
+                    st.info("Search index is still being built — check the sidebar for progress.")
+        except Exception as exc:
+            log.error("Semantic search failed: %s", exc)
+            st.error("Semantic search failed — see the log. Showing filtered results instead.")
+            results, total_results = None, query.count()
     elif search_q.strip() and not sem_engine:
         st.warning("Semantic engine unavailable — showing unranked results.")
-        results, total_results = None, query.count()
+        total_results = query.count()
     else:
-        results, total_results = None, query.count()
+        total_results = query.count()
 
     # ── Pagination ────────────────────────────────────────────────────
     page_key = f"{prefix}_page"
@@ -343,7 +496,7 @@ def render_gallery(prefix, fixed_media_type, session):
         st.subheader(f"{total_results} items found")
     with prev_col:
         if st.button("◀", disabled=st.session_state[page_key] == 0,
-                     use_container_width=True, key=f"{prefix}_prev"):
+                     width="stretch", key=f"{prefix}_prev"):
             st.session_state[page_key] -= 1
             st.rerun()
     with pg_col:
@@ -354,15 +507,17 @@ def render_gallery(prefix, fixed_media_type, session):
         )
     with next_col:
         if st.button("▶", disabled=st.session_state[page_key] >= total_pages - 1,
-                     use_container_width=True, key=f"{prefix}_next"):
+                     width="stretch", key=f"{prefix}_next"):
             st.session_state[page_key] += 1
             st.rerun()
 
     offset = st.session_state[page_key] * PAGE_SIZE
     if results is not None:
-        page_results = results[offset:offset + PAGE_SIZE]
+        page_ids = results[offset:offset + PAGE_SIZE]
+        by_id = {m.id: m for m in session.query(Media).filter(Media.id.in_(page_ids))} if page_ids else {}
+        page_results = [by_id[i] for i in page_ids if i in by_id]
     else:
-        page_results = query.order_by(Media.date_taken.desc()).offset(offset).limit(PAGE_SIZE).all()
+        page_results = query.order_by(*order).offset(offset).limit(PAGE_SIZE).all()
 
     if not page_results:
         st.info("No media found. Try adjusting filters.")
@@ -372,79 +527,95 @@ def render_gallery(prefix, fixed_media_type, session):
     cols = st.columns(4)
     for idx, media in enumerate(page_results):
         col = cols[idx % 4]
-        thumb_path = os.path.join(_CACHE_DIR, f"thumb_{media.id}.jpg")
         with col:
             try:
-                if media.media_type == 'video':
-                    # Show video thumbnail; clicking expander plays the file
-                    if os.path.exists(thumb_path):
-                        st.image(thumb_path, use_container_width=True)
-                    with st.expander("▶ Play video"):
-                        if os.path.exists(media.filepath):
-                            st.video(media.filepath)
-                        else:
-                            st.caption("File not found on disk.")
-                else:
-                    display = thumb_path if os.path.exists(thumb_path) else media.filepath
-                    st.image(display, use_container_width=True)
-
-                date_str   = media.date_taken.strftime("%b %Y") if media.date_taken else "No date"
-                face_tags  = ", ".join(f.person_label for f in media.faces) if media.faces else ""
+                _show_image(media)
+                date_str   = media.date_taken.strftime("%d %b %Y") if media.date_taken else "No date"
+                people     = [p for p in _people_of(media) if p != "Unknown"]
                 caption    = f"**{media.filename}**\n📅 {date_str}"
                 if media.rating:
                     caption += f" · {'⭐' * int(media.rating)}"
                 if media.location_str and media.location_str != "Unknown_Location":
-                    caption += f" · 📍 {media.location_str}"
-                if face_tags:
-                    caption += f"\n👤 {face_tags}"
+                    caption += f" · 📍 {media.location_str.replace('_', ', ')}"
+                if people:
+                    caption += f"\n👤 {', '.join(people)}"
                 if media.filesize_bytes:
                     caption += f" · 💾 {format_size(media.filesize_bytes)}"
+                tags = _get_tags(media)
+                if tags:
+                    caption += f"\n🏷️ {', '.join(tags[:5])}"
                 if media.description:
                     caption += f"\n📝 {media.description[:80]}{'…' if len(media.description) > 80 else ''}"
                 st.caption(caption)
 
-                # ⭐ Favorite toggle
+                b1, b2 = st.columns(2)
                 is_fav = bool(media.is_favorite)
-                fav_label = "⭐ Favorited" if is_fav else "☆ Favorite"
-                if st.button(fav_label, key=f"{prefix}_fav_{media.id}",
-                             use_container_width=True):
+                if b1.button("⭐" if is_fav else "☆", key=f"{prefix}_fav_{media.id}",
+                             width="stretch", help="Toggle favorite"):
                     media.is_favorite = 0 if is_fav else 1
                     try:
                         session.commit()
                     except Exception:
                         session.rollback()
                     st.rerun()
-            except Exception:
+                if b2.button("🔍", key=f"{prefix}_view_{media.id}", width="stretch",
+                             help="View full size and details"):
+                    _viewer(media.id)
+            except Exception as exc:
+                log.debug("Grid render failed for %s: %s", media.id, exc)
                 st.write(f"⚠️ {media.filename}")
 
-    # ── Bulk tag ──────────────────────────────────────────────────────
+    # ── Bulk actions ──────────────────────────────────────────────────
     st.markdown("---")
-    with st.expander("☑️ Bulk Tag — apply to multiple files at once"):
-        if not page_results:
-            st.caption("No files on this page.")
-        else:
-            file_map = {f"{m.filename} (ID:{m.id})": m.id for m in page_results}
-            selected_labels = st.multiselect(
-                "Select files to tag:", list(file_map.keys()), key=f"{prefix}_bulk_sel"
-            )
-            bc1, bc2, bc3 = st.columns(3)
-            with bc1:
-                bulk_person = st.text_input("👤 Add person:", key=f"{prefix}_bulk_person",
-                                            placeholder="e.g. Mom")
-            with bc2:
-                bulk_loc = st.text_input("📍 Set location:", key=f"{prefix}_bulk_loc",
-                                         placeholder="e.g. Paris_FR")
-            with bc3:
-                bulk_desc = st.text_input("📝 Set description:", key=f"{prefix}_bulk_desc",
-                                          placeholder="e.g. Summer trip")
-            if st.button("Apply to Selected", type="primary", key=f"{prefix}_bulk_apply"):
-                if not selected_labels:
-                    st.warning("Select at least one file.")
-                elif not any([bulk_person.strip(), bulk_loc.strip(), bulk_desc.strip()]):
-                    st.warning("Enter at least one value to apply.")
-                else:
-                    ids = [file_map[lbl] for lbl in selected_labels]
-                    updated = 0
+    with st.expander("☑️ Bulk actions — tag, rate, add to album, or remove files"):
+        file_map = {f"{m.filename} (ID:{m.id})": m.id for m in page_results}
+        sel_all = st.checkbox("Select every item on this page", key=f"{prefix}_bulk_all")
+        selected_labels = list(file_map) if sel_all else st.multiselect(
+            "Select files:", list(file_map.keys()), key=f"{prefix}_bulk_sel")
+        bc1, bc2, bc3 = st.columns(3)
+        with bc1:
+            bulk_person = st.text_input("👤 Add person:", key=f"{prefix}_bulk_person", placeholder="e.g. Mom")
+            bulk_kw = st.text_input("🏷️ Add keywords (comma-separated):", key=f"{prefix}_bulk_kw",
+                                    placeholder="holiday, beach")
+        with bc2:
+            bulk_loc = st.text_input("📍 Set location:", key=f"{prefix}_bulk_loc", placeholder="e.g. Paris_FR")
+            bulk_rating = st.selectbox("⭐ Set rating:", ["(unchanged)", 0, 1, 2, 3, 4, 5],
+                                       key=f"{prefix}_bulk_rate")
+        with bc3:
+            bulk_desc = st.text_input("📝 Set description:", key=f"{prefix}_bulk_desc", placeholder="e.g. Summer trip")
+            albums = _cached_albums()
+            album_opts = {"(none)": None, **{name: aid for aid, name in albums}, "➕ New album…": "new"}
+            bulk_album = st.selectbox("📚 Add to album:", list(album_opts), key=f"{prefix}_bulk_album")
+            new_album_name = ""
+            if album_opts[bulk_album] == "new":
+                new_album_name = st.text_input("New album name:", key=f"{prefix}_bulk_newalbum")
+
+        if st.button("Apply to Selected", type="primary", key=f"{prefix}_bulk_apply"):
+            ids = [file_map[lbl] for lbl in selected_labels]
+            keywords = [k.strip() for k in bulk_kw.split(",") if k.strip()]
+            any_change = any([bulk_person.strip(), bulk_loc.strip(), bulk_desc.strip(), keywords,
+                              bulk_rating != "(unchanged)", album_opts[bulk_album] is not None])
+            if not ids:
+                st.warning("Select at least one file.")
+            elif not any_change:
+                st.warning("Enter at least one value to apply.")
+            else:
+                try:
+                    album_id = album_opts[bulk_album]
+                    if album_id == "new":
+                        if not new_album_name.strip():
+                            raise ValueError("Enter a name for the new album.")
+                        existing = session.query(Album).filter_by(name=new_album_name.strip()).first()
+                        if existing:
+                            album_id = existing.id
+                        else:
+                            alb = Album(name=new_album_name.strip(), album_type='custom', created_at=datetime.now())
+                            session.add(alb)
+                            session.flush()
+                            album_id = alb.id
+                    in_album = set()
+                    if album_id:
+                        in_album = {r[0] for r in session.query(AlbumMedia.media_id).filter_by(album_id=album_id)}
                     for mid in ids:
                         m = session.get(Media, mid)
                         if not m:
@@ -453,26 +624,49 @@ def render_gallery(prefix, fixed_media_type, session):
                             m.location_str = bulk_loc.strip()
                         if bulk_desc.strip():
                             m.description = bulk_desc.strip()
-                        if bulk_person.strip():
-                            # Add person if not already linked
-                            existing = {f.person_label for f in m.faces}
-                            if bulk_person.strip() not in existing:
-                                session.add(FaceLink(media_id=mid, person_label=bulk_person.strip()))
-                        updated += 1
-                    try:
-                        session.commit()
-                        st.success(f"✅ Updated {updated} files.")
-                        _write_audit(session, "bulk_tag",
-                                     f"{updated} files | person={bulk_person} loc={bulk_loc}")
-                        st.rerun()
-                    except Exception as exc:
-                        session.rollback()
-                        st.error(f"Bulk tag failed: {exc}")
+                        if bulk_rating != "(unchanged)":
+                            m.rating = int(bulk_rating)
+                        if keywords:
+                            _set_tags(m, _get_tags(m) + keywords)
+                        if bulk_person.strip() and bulk_person.strip() not in _people_of(m):
+                            session.add(FaceLink(media_id=mid, person_label=bulk_person.strip()))
+                        if album_id and mid not in in_album:
+                            session.add(AlbumMedia(album_id=album_id, media_id=mid))
+                    session.commit()
+                    _write_audit(session, "bulk_edit",
+                                 f"{len(ids)} files | person={bulk_person!r} loc={bulk_loc!r} "
+                                 f"kw={keywords} rating={bulk_rating} album={album_id}")
+                    st.cache_data.clear()
+                    st.success(f"✅ Updated {len(ids)} files.")
+                    st.rerun()
+                except Exception as exc:
+                    session.rollback()
+                    st.error(f"Bulk update failed: {exc}")
+
+        st.divider()
+        rc1, rc2 = st.columns(2)
+        with rc1:
+            if st.button("Remove selected from library", key=f"{prefix}_bulk_unindex",
+                         help="Forget these items. Files on disk are not touched."):
+                n = sum(scanner.delete_media_record(file_map[l], delete_file=False) for l in selected_labels)
+                _write_audit(session, "remove_from_library", f"{n} items")
+                st.cache_data.clear()
+                st.rerun()
+        with rc2:
+            confirm_trash = st.checkbox("Also send the files to the Recycle Bin",
+                                        key=f"{prefix}_bulk_trash_ok")
+            if st.button("🗑️ Move selected to Recycle Bin", key=f"{prefix}_bulk_trash",
+                         disabled=not (confirm_trash and selected_labels)):
+                n = sum(scanner.delete_media_record(file_map[l], delete_file=True) for l in selected_labels)
+                _write_audit(session, "trash", f"{n} files sent to Recycle Bin")
+                st.cache_data.clear()
+                st.success(f"Moved {n} file(s) to the Recycle Bin.")
+                st.rerun()
 
     # ── Detail editor ─────────────────────────────────────────────────
     st.markdown("---")
     st.subheader("✏️ Edit File Details")
-    st.caption("Saved to the database and written to an XMP sidecar file.")
+    st.caption("Saved to the library and written to an XMP sidecar (Lightroom/digiKam compatible).")
 
     file_options = {f"{m.filename} (ID:{m.id})": m.id for m in page_results}
     selected_label = st.selectbox("Select file:", list(file_options.keys()), key=f"{prefix}_edit_sel")
@@ -485,23 +679,24 @@ def render_gallery(prefix, fixed_media_type, session):
 
     ecol1, ecol2 = st.columns([1, 2])
     with ecol1:
-        thumb_path = os.path.join(_CACHE_DIR, f"thumb_{edit_media.id}.jpg")
-        try:
-            st.image(thumb_path if os.path.exists(thumb_path) else edit_media.filepath,
-                     use_container_width=True)
-        except Exception:
-            st.write("Preview unavailable")
+        _show_image(edit_media)
         st.caption(f"📄 `{edit_media.filepath}`")
         if not os.path.exists(edit_media.filepath):
             st.error("⚠️ File not found on disk.")
 
     with ecol2:
-        current_faces = [f.person_label for f in edit_media.faces]
+        current_faces = _people_of(edit_media)
         new_people = st.text_input(
             "👤 People (comma-separated):",
             value=", ".join(current_faces),
             key=f"{prefix}_ep_{selected_id}",
             placeholder="Mom, Dad, Alex",
+        )
+        new_keywords = st.text_input(
+            "🏷️ Keywords (comma-separated):",
+            value=", ".join(_get_tags(edit_media)),
+            key=f"{prefix}_ekw_{selected_id}",
+            placeholder="holiday, beach, sunset",
         )
         new_location = st.text_input(
             "📍 Location:",
@@ -509,8 +704,14 @@ def render_gallery(prefix, fixed_media_type, session):
             key=f"{prefix}_el_{selected_id}",
             placeholder="Paris_FR",
         )
-        current_date = edit_media.date_taken.date() if edit_media.date_taken else date.today()
-        new_date = st.date_input("📅 Date Taken:", value=current_date, key=f"{prefix}_ed_{selected_id}")
+        dcol, tcol = st.columns(2)
+        orig_dt = edit_media.date_taken
+        has_date = dcol.checkbox("Has a date", value=orig_dt is not None, key=f"{prefix}_ehd_{selected_id}")
+        new_date = dcol.date_input("📅 Date Taken:", value=(orig_dt or datetime.now()).date(),
+                                   key=f"{prefix}_ed_{selected_id}", disabled=not has_date,
+                                   min_value=date(1826, 1, 1), max_value=date.today())
+        new_time = tcol.time_input("🕒 Time:", value=(orig_dt or datetime.now().replace(hour=12, minute=0)).time(),
+                                   key=f"{prefix}_et_{selected_id}", disabled=not has_date, step=60)
         new_desc = st.text_area(
             "📝 Description / Notes:",
             value=edit_media.description or "",
@@ -530,27 +731,26 @@ def render_gallery(prefix, fixed_media_type, session):
 
         if st.button("💾 Save Changes & Update XMP", key=f"{prefix}_save_{selected_id}", type="primary"):
             try:
-                edit_media.date_taken   = datetime.combine(new_date, datetime.min.time())
+                if not has_date:
+                    edit_media.date_taken = None
+                else:
+                    candidate = datetime.combine(new_date, new_time)
+                    # Keep seconds of the original timestamp when nothing changed.
+                    if not (orig_dt and orig_dt.replace(second=0, microsecond=0) == candidate):
+                        edit_media.date_taken = candidate
                 edit_media.location_str = new_location.strip() or "Unknown_Location"
                 edit_media.description  = new_desc.strip() or None
                 edit_media.rating       = int(new_rating)
                 edit_media.is_favorite  = 1 if new_fav else 0
-
-                session.query(FaceLink).filter(FaceLink.media_id == edit_media.id).delete()
-                new_labels = [p.strip() for p in new_people.split(",") if p.strip()]
-                for lbl in new_labels:
-                    session.add(FaceLink(media_id=edit_media.id, person_label=lbl))
+                _set_tags(edit_media, new_keywords.split(","))
+                _set_people(session, edit_media, new_people.split(","))
                 session.commit()
+                session.refresh(edit_media)
 
-                scanner.write_xmp_sidecar(
-                    edit_media.filepath,
-                    tags_list=new_labels,
-                    location=edit_media.location_str,
-                    date_taken=edit_media.date_taken,
-                    description=edit_media.description,
-                )
+                xmp = _write_sidecar(edit_media) if os.path.exists(edit_media.filepath) else None
                 _write_audit(session, "edit", f"media_id={edit_media.id} file={edit_media.filename}")
-                st.success(f"✅ Saved! XMP written to `{edit_media.filepath}.xmp`")
+                st.cache_data.clear()
+                st.success(f"✅ Saved!{f' XMP written to `{xmp}`' if xmp else ''}")
                 st.rerun()
             except Exception as exc:
                 session.rollback()
@@ -571,8 +771,13 @@ def render_import_form(prefix, target_media_type_filter):
             key=f"{prefix}_dest"
         )
         st.subheader("Processing")
-        dedupe      = st.checkbox("🔍 Detect Duplicates (pHash)", value=True, key=f"{prefix}_dedupe")
+        dedupe      = st.checkbox("🔍 Skip exact duplicates (content hash)", value=True, key=f"{prefix}_dedupe",
+                                  help="Files byte-identical to one already in the library are not imported again. "
+                                       "Near-duplicates are reviewed in Maintenance → Duplicate Review.")
         do_semantic = st.checkbox("🧠 Semantic Analysis (CLIP)", value=True, key=f"{prefix}_sem")
+        write_xmp   = st.checkbox("🗂️ Write XMP sidecars next to files", value=WRITE_XMP_ON_IMPORT,
+                                  key=f"{prefix}_xmp",
+                                  help="Creates <file>.xmp alongside each imported file (Lightroom-compatible).")
     with col2:
         st.subheader("Sorting Rules")
         do_date     = st.checkbox("📅 Date Folders",     value=True, key=f"{prefix}_date")
@@ -582,7 +787,12 @@ def render_import_form(prefix, target_media_type_filter):
         recovery_mode = st.checkbox("🐛 Recovery Mode (chunk-read corrupted drives)", value=False, key=f"{prefix}_rec")
         deep_scan     = st.checkbox("🕵️ Deep Scan (magic-byte type detection)",       value=False, key=f"{prefix}_deep")
         action = st.radio("File Action:", ['copy', 'move'], index=0,
-                          disabled=recovery_mode, horizontal=True, key=f"{prefix}_act")
+                          disabled=recovery_mode or not dest_dir_raw.strip(),
+                          horizontal=True, key=f"{prefix}_act",
+                          help="Only used when a destination is set. 'move' renames on the same drive, "
+                               "or copies → verifies → deletes across drives.")
+        if action == 'move' and dest_dir_raw.strip() and not recovery_mode:
+            st.warning("Move mode relocates your originals into the destination folder.")
 
     if st.button("🚀 Run Scan & Sort", type="primary", key=f"{prefix}_btn"):
         actual_action = 'copy' if recovery_mode else action
@@ -608,7 +818,9 @@ def render_import_form(prefix, target_media_type_filter):
             deduplicate=dedupe, process_semantic=do_semantic,
             semantic_engine=sem_engine, progress_callback=_upd,
             deep_scan=deep_scan, target_media_type=target_media_type_filter,
+            write_xmp=write_xmp,
         )
+        st.cache_data.clear()
 
         _s = SessionLocal()
         _write_audit(_s, "scan", json.dumps({
@@ -668,7 +880,7 @@ def render_analytics():
                     )
                     .properties(height=280)
                 )
-                st.altair_chart(chart, use_container_width=True)
+                st.altair_chart(chart, width="stretch")
             else:
                 st.caption("No date data available.")
 
@@ -693,7 +905,7 @@ def render_analytics():
                     )
                     .properties(height=280)
                 )
-                st.altair_chart(chart, use_container_width=True)
+                st.altair_chart(chart, width="stretch")
             else:
                 st.caption("No location data available.")
 
@@ -720,7 +932,7 @@ def render_analytics():
                     )
                     .properties(height=340)
                 )
-                st.altair_chart(chart, use_container_width=True)
+                st.altair_chart(chart, width="stretch")
             else:
                 st.caption("No face data available.")
 
@@ -751,7 +963,7 @@ def render_analytics():
                     )
                     .properties(height=340)
                 )
-                st.altair_chart(chart, use_container_width=True)
+                st.altair_chart(chart, width="stretch")
             else:
                 st.caption("No date data available.")
 
@@ -784,7 +996,7 @@ def render_analytics():
                 )
                 .properties(height=220)
             )
-            st.altair_chart(chart, use_container_width=True)
+            st.altair_chart(chart, width="stretch")
 
         # ── Raw export ────────────────────────────────────────────────
         st.markdown("---")
@@ -801,7 +1013,7 @@ def render_analytics():
                     "Description": m.description or "",
                     "Filepath": m.filepath,
                 } for m in all_m]
-                st.dataframe(pd.DataFrame(rows), use_container_width=True)
+                st.dataframe(pd.DataFrame(rows), width="stretch")
         with col_b:
             if st.button("⬇️ Export CSV"):
                 all_m = s.query(Media).all()
@@ -829,8 +1041,9 @@ def render_maintenance():
     with st.expander("🛡️ Privacy Export — strip EXIF/GPS before sharing"):
         st.caption(
             "Export copies with all location, camera, and timestamp metadata "
-            "removed. Originals are never modified. Photos are re-encoded; "
-            "videos are copied as-is (their metadata can't be stripped here)."
+            "removed. Originals are never modified. Photos are re-encoded "
+            "(HEIC/RAW become JPEG); videos are skipped because their embedded "
+            "GPS can't be removed here."
         )
         s = SessionLocal()
         try:
@@ -857,11 +1070,10 @@ def render_maintenance():
                         progress_callback=lambda p, m: bar.progress(min(p, 1.0), text=m),
                     )
                     bar.empty()
-                    st.success(
-                        f"✅ {res['stripped']} photo(s) stripped, "
-                        f"{res['videos_copied']} video(s) copied, "
-                        f"{res['failed']} failed → {res['dest']}"
-                    )
+                    msg = (f"✅ {res['stripped']} photo(s) exported without metadata → {res['dest']}")
+                    (st.warning if res['failed'] else st.success)(
+                        msg + (f" · {res['failed']} could not be processed and were NOT exported."
+                               if res['failed'] else ""))
                     _write_audit(s, "privacy_export",
                                  f"{res['stripped']} stripped to {res['dest']}")
         finally:
@@ -962,35 +1174,37 @@ def render_maintenance():
                         st.rerun()
 
                 group = groups[gidx]
+                trash_files = st.toggle("Removing also sends the file to the Recycle Bin",
+                                        value=False, key="dup_trash_files")
                 dcols = st.columns(min(len(group), 4))
                 for ci, item in enumerate(group[:4]):
                     with dcols[ci]:
-                        thumb = os.path.join(_CACHE_DIR, f"thumb_{item['id']}.jpg")
+                        thumb = _thumb(item["id"])
                         try:
                             st.image(thumb if os.path.exists(thumb) else item["filepath"],
-                                     use_container_width=True)
+                                     width="stretch")
                         except Exception:
                             st.write("⚠️ Preview unavailable")
                         size_str = format_size(item["size"])
-                        date_str = item["date"].strftime("%Y-%m-%d") if item["date"] else "No date"
-                        st.caption(f"**{item['filename']}**\n{date_str} · {size_str}")
-
-                        keep_col, del_col = st.columns(2)
-                        with keep_col:
-                            st.success("✅ Keep")
-                        with del_col:
-                            if st.button("🗑️ Delete", key=f"dup_del_{item['id']}_{gidx}"):
-                                ok = scanner.delete_media_record(item["id"], delete_file=False)
-                                if ok:
-                                    st.success(f"Removed '{item['filename']}' from index.")
-                                    # Refresh groups
-                                    st.session_state["dup_groups"] = scanner.find_duplicate_groups(dup_threshold)
-                                    st.session_state["dup_group_idx"] = min(
-                                        gidx, len(st.session_state["dup_groups"]) - 1
-                                    )
-                                    st.rerun()
-                                else:
-                                    st.error("Delete failed.")
+                        date_str = item["date"].strftime("%Y-%m-%d %H:%M") if item["date"] else "No date"
+                        badge = "🏆 Suggested keep · " if ci == 0 else ""
+                        exact = " · identical bytes" if item.get("exact") else ""
+                        st.caption(f"{badge}**{item['filename']}**\n{date_str} · {size_str}{exact}\n`{item['filepath']}`")
+                        if st.button("🗑️ Remove", key=f"dup_del_{item['id']}_{gidx}"):
+                            ok = scanner.delete_media_record(item["id"], delete_file=trash_files)
+                            if ok:
+                                _s = SessionLocal()
+                                _write_audit(_s, "duplicate_remove",
+                                             f"{item['filepath']} trashed={trash_files}")
+                                _s.close()
+                                st.session_state["dup_groups"] = scanner.find_duplicate_groups(dup_threshold)
+                                st.session_state["dup_group_idx"] = max(0, min(
+                                    gidx, len(st.session_state["dup_groups"]) - 1))
+                                st.rerun()
+                            else:
+                                st.error("Remove failed — see log.")
+                if len(group) > 4:
+                    st.caption(f"+ {len(group) - 4} more in this group")
 
     # ── 2. Library health check ───────────────────────────────────────
     with st.expander("🩺 Library Health Check", expanded=True):
@@ -1008,7 +1222,7 @@ def render_maintenance():
             else:
                 st.error(f"⚠️ {len(missing)} missing files found.")
                 df_miss = pd.DataFrame(missing)
-                st.dataframe(df_miss[["id", "filename", "filepath"]], use_container_width=True)
+                st.dataframe(df_miss[["id", "filename", "filepath"]], width="stretch")
                 st.session_state["hc_missing"] = missing
 
         if "hc_missing" in st.session_state and st.session_state["hc_missing"]:
@@ -1064,7 +1278,7 @@ def render_maintenance():
             "If the same person was detected under two different labels "
             "(e.g. *Person_0* and *Person_3*), merge them into one name here."
         )
-        all_labels = sorted([r[0] for r in SessionLocal().query(FaceLink.person_label).distinct().all()])
+        all_labels = _cached_face_labels()
         if len(all_labels) >= 2:
             mc1, mc2 = st.columns(2)
             with mc1:
@@ -1077,6 +1291,7 @@ def render_maintenance():
                 _s = SessionLocal()
                 _write_audit(_s, "merge", f"{src_lbl!r} → {tgt_lbl!r}: {n} links updated.")
                 _s.close()
+                st.cache_data.clear()
                 st.success(f"Merged {n} face links: '{src_lbl}' → '{tgt_lbl}'")
                 st.rerun()
         else:
@@ -1167,7 +1382,7 @@ def render_map():
     st.metric("GPS-tagged photos", len(df))
 
     # ── Cluster map ───────────────────────────────────────────────────
-    st.map(df[["lat", "lon"]], zoom=2, use_container_width=True)
+    st.map(df[["lat", "lon"]], zoom=2, width="stretch")
 
     # ── Location table ────────────────────────────────────────────────
     st.markdown("---")
@@ -1178,7 +1393,7 @@ def render_map():
           .reset_index()
           .sort_values("photos", ascending=False)
     )
-    st.dataframe(loc_counts, use_container_width=True, hide_index=True)
+    st.dataframe(loc_counts, width="stretch", hide_index=True)
 
     # ── Altair dot map (latitude vs longitude scatter) ────────────────
     st.markdown("---")
@@ -1195,7 +1410,7 @@ def render_map():
         .properties(height=400)
         .interactive()
     )
-    st.altair_chart(chart, use_container_width=True)
+    st.altair_chart(chart, width="stretch")
 
 
 # ── Albums ────────────────────────────────────────────────────────────
@@ -1234,8 +1449,30 @@ def render_albums():
                 _s.close()
                 st.rerun()
 
+    with st.expander("➕ New album"):
+        with st.form("new_album_form", clear_on_submit=True):
+            na_name = st.text_input("Album name")
+            na_desc = st.text_input("Description (optional)")
+            if st.form_submit_button("Create album"):
+                if not na_name.strip():
+                    st.error("Enter a name.")
+                else:
+                    _s = SessionLocal()
+                    try:
+                        if _s.query(Album).filter_by(name=na_name.strip()).first():
+                            st.error("An album with that name already exists.")
+                        else:
+                            _s.add(Album(name=na_name.strip(), album_type='custom',
+                                         description=na_desc.strip() or None, created_at=datetime.now()))
+                            _s.commit()
+                            st.cache_data.clear()
+                            st.rerun()
+                    finally:
+                        _s.close()
+        st.caption("Add photos to albums from the gallery's **Bulk actions** panel.")
+
     if not all_albums:
-        st.info("No albums yet — click **Generate Smart Albums** above to get started.")
+        st.info("No albums yet — create one above or click **Generate Smart Albums**.")
         return
 
     # ── Filter by type ────────────────────────────────────────────────
@@ -1264,7 +1501,7 @@ def render_albums():
                 thumb = os.path.join(_CACHE_DIR, f"thumb_{cover_id}.jpg")
                 if os.path.exists(thumb):
                     try:
-                        st.image(thumb, use_container_width=True)
+                        st.image(thumb, width="stretch")
                     except Exception:
                         pass
             st.markdown(f"**{album.name}**")
@@ -1285,18 +1522,39 @@ def render_albums():
     finally:
         s.close()
 
-    st.caption(f"{len(album_media)} photos in this album")
+    st.caption(f"{len(album_media)} items in this album")
     if album_media:
         gcols = st.columns(5)
-        for i, m in enumerate(album_media):
-            thumb = os.path.join(_CACHE_DIR, f"thumb_{m.id}.jpg")
+        for i, m in enumerate(album_media[:200]):
             with gcols[i % 5]:
-                try:
-                    st.image(thumb if os.path.exists(thumb) else m.filepath,
-                             use_container_width=True)
-                    st.caption(m.date_taken.strftime("%d %b %Y") if m.date_taken else m.filename)
-                except Exception:
-                    st.write(f"⚠️ {m.filename}")
+                _show_image(m)
+                st.caption(m.date_taken.strftime("%d %b %Y") if m.date_taken else m.filename)
+                if st.button("✖ Remove", key=f"alb_rm_{chosen_id}_{m.id}", help="Remove from this album"):
+                    _s = SessionLocal()
+                    try:
+                        _s.query(AlbumMedia).filter_by(album_id=chosen_id, media_id=m.id).delete()
+                        _s.commit()
+                    finally:
+                        _s.close()
+                    st.rerun()
+        if len(album_media) > 200:
+            st.caption(f"Showing the first 200 of {len(album_media)}.")
+
+        with st.expander("📦 Export album as ZIP"):
+            zdir = st.text_input("Save ZIP into folder:", key=f"alb_zip_dir_{chosen_id}")
+            zstrip = st.checkbox("Strip location & camera metadata (photos only)", value=True,
+                                 key=f"alb_zip_strip_{chosen_id}")
+            if st.button("Export ZIP", key=f"alb_zip_go_{chosen_id}"):
+                folder, err = _validate_dir_input(zdir, "Folder")
+                if err:
+                    st.error(err)
+                else:
+                    safe = "".join(c if c.isalnum() or c in " -_" else "_" for c in chosen_name).strip() or "album"
+                    zpath = scanner.safe_dest_path(folder, f"{safe}.zip")
+                    with st.spinner("Writing ZIP…"):
+                        res = scanner.export_album_zip([m.id for m in album_media], zpath, strip_metadata=zstrip)
+                    st.success(f"✅ {res['added']} files written to `{res['path']}`"
+                               + (f" · {res['failed']} skipped" if res['failed'] else ""))
 
     # ── Delete album ──────────────────────────────────────────────────
     with st.expander("🗑️ Delete this album"):
@@ -1306,6 +1564,7 @@ def render_albums():
             try:
                 s.query(Album).filter_by(id=chosen_id).delete()
                 s.commit()
+                st.cache_data.clear()
                 st.success(f"Album '{chosen_name}' deleted.")
                 st.rerun()
             except Exception as exc:
@@ -1353,7 +1612,7 @@ def render_timeline():
             )
             .properties(height=220)
         )
-        st.altair_chart(chart, use_container_width=True)
+        st.altair_chart(chart, width="stretch")
 
         # Per-year expanders with month breakdown
         years = sorted({int(r.y) for r in rows}, reverse=True)
@@ -1380,7 +1639,7 @@ def render_timeline():
                             tp = os.path.join(_CACHE_DIR, f"thumb_{m.id}.jpg")
                             disp = tp if os.path.exists(tp) else m.filepath
                             try:
-                                pcols[i % 4].image(disp, use_container_width=True)
+                                pcols[i % 4].image(disp, width="stretch")
                             except Exception:
                                 pcols[i % 4].caption(m.filename)
     finally:

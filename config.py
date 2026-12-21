@@ -3,6 +3,16 @@ config.py — Central configuration for all tunable constants.
 Edit here to adjust behaviour without touching business logic.
 """
 
+import os
+
+# ── Data location ────────────────────────────────────────────────────
+# Library DB, thumbnails, credential file and logs live here. Override with
+# the AIPM_DATA_DIR environment variable (used by the test-suite and by
+# portable installs that want data outside the program folder).
+PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.path.abspath(os.environ.get("AIPM_DATA_DIR") or PROJECT_DIR)
+os.makedirs(DATA_DIR, exist_ok=True)
+
 # ── Scanning & batch processing ──────────────────────────────────────
 BATCH_SIZE = 100           # DB rows committed per batch
 CLIP_BATCH_SIZE = 32       # Images per CLIP forward pass
@@ -10,12 +20,23 @@ IO_WORKERS = 8             # Thread pool size for file I/O
 CPU_WORKER_FRACTION = 0.90 # Fraction of cores used for face extraction
 
 # ── Supported file extensions ────────────────────────────────────────
-PHOTO_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.tiff', '.tif', '.bmp', '.webp', '.heic', '.heif'}
-VIDEO_EXTENSIONS = {'.mp4', '.mov', '.avi', '.mkv', '.wmv', '.flv', '.webm', '.m4v', '.3gp'}
+PHOTO_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.jpe', '.tiff', '.tif', '.bmp', '.webp',
+                    '.heic', '.heif', '.avif', '.gif'}
+# Camera RAW formats are indexed (date, size, hash). Thumbnails/AI work only
+# when the optional `rawpy` package is installed.
+RAW_EXTENSIONS = {'.dng', '.cr2', '.cr3', '.nef', '.nrw', '.arw', '.srf', '.sr2',
+                  '.orf', '.rw2', '.raf', '.pef', '.srw', '.x3f', '.3fr', '.iiq'}
+PHOTO_EXTENSIONS |= RAW_EXTENSIONS
+VIDEO_EXTENSIONS = {'.mp4', '.mov', '.avi', '.mkv', '.wmv', '.flv', '.webm', '.m4v', '.3gp', '.mts', '.m2ts'}
+
+# Folders never descended into during a scan (app data, OS/system folders).
+SKIP_DIR_NAMES = {'.cache', '.trash', '$recycle.bin', 'system volume information',
+                  '.git', '__pycache__', 'venv', '.venv', 'node_modules', '@eadir'}
 
 # ── Face clustering (DBSCAN) ─────────────────────────────────────────
 FACE_EPS = 0.35            # Max cosine distance within a cluster
 FACE_MIN_SAMPLES = 2       # Min faces to form a named cluster
+FACE_MATCH_DISTANCE = 0.35 # Max cosine distance to match a known person on re-import
 
 # ── Semantic search ──────────────────────────────────────────────────
 SEMANTIC_THRESHOLD = 0.22  # Min cosine similarity to include in results
@@ -28,6 +49,12 @@ THUMB_SIZE = (300, 300)
 # ── File I/O ─────────────────────────────────────────────────────────
 FAST_COPY_BUFFER = 1024 * 1024  # 1 MB
 MAGIC_READ_BYTES = 16           # Header bytes read for type detection
+HASH_CHUNK = 1024 * 1024        # Chunk size for content hashing
+
+# ── Metadata sidecars ─────────────────────────────────────────────────
+# Lightroom/digiKam default: do not write sidecars into the user's folders on
+# import unless asked. Manual edits always write a sidecar.
+WRITE_XMP_ON_IMPORT = False
 
 # ── Duplicate detection ──────────────────────────────────────────────
 DUPLICATE_PHASH_THRESHOLD = 8   # Max pHash hamming distance to consider "near-duplicate"

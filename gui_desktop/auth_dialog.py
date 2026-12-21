@@ -63,7 +63,7 @@ class AuthDialog(QDialog):
         layout.addWidget(QLabel('Passphrase:'))
         self.passphrase_input = QLineEdit()
         self.passphrase_input.setEchoMode(QLineEdit.EchoMode.Password)
-        self.passphrase_input.returnPressed.connect(self.accept)
+        self.passphrase_input.returnPressed.connect(self._on_unlock)
         layout.addWidget(self.passphrase_input)
 
         layout.addSpacing(10)
@@ -178,23 +178,12 @@ class AuthDialog(QDialog):
             QMessageBox.warning(self, 'Error', msg)
 
     def _on_forgot(self):
-        """Handle forgot passphrase button click."""
-        reply = QMessageBox.warning(
+        """Explain how to reset — never reset from an unauthenticated dialog."""
+        QMessageBox.information(
             self,
-            'Reset Passphrase',
-            'Forgot your passphrase? You can reset it, but this will clear your security settings.\n\n'
-            'Do you want to proceed?',
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            'Forgot passphrase',
+            'The passphrase cannot be recovered — it is never stored.\n\n'
+            'To reset the lock, close the app and delete this file, then start '
+            'the app again and set a new passphrase. Your photos and library '
+            'are not affected:\n\n' + security.credential_path(),
         )
-
-        if reply == QMessageBox.StandardButton.Yes:
-            security.reset()
-            QMessageBox.information(
-                self, 'Reset Complete', 'Your passphrase has been reset. You can now set a new one.'
-            )
-            # Restart the setup dialog
-            self.mode = 'setup'
-            # Clear layout and rebuild
-            for i in reversed(range(self.layout().count())):
-                self.layout().itemAt(i).widget().setParent(None)
-            self._init_ui()

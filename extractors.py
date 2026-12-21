@@ -7,18 +7,64 @@ Face detection uses facenet-pytorch (PyTorch-native, no TensorFlow dependency).
 
 import os
 import re
+import struct
+import hashlib
+import threading
 import xml.sax.saxutils as _saxutils
+from datetime import datetime, timedelta, timezone
+
 import exifread
-import reverse_geocoder as rg
-import cv2
 import numpy as np
-from datetime import datetime
-from sklearn.cluster import DBSCAN
 
 from app_logger import get_logger
-from config import FACE_EPS, FACE_MIN_SAMPLES
+from config import FACE_EPS, FACE_MIN_SAMPLES, RAW_EXTENSIONS, VIDEO_EXTENSIONS, HASH_CHUNK
 
 log = get_logger(__name__)
+
+# Plausible capture-date window — rejects 0000:00:00 / 1970 / far-future junk.
+_MIN_YEAR, _MAX_YEAR = 1826, datetime.now().year + 1
+
+
+# ── Optional format support (HEIC/AVIF via pillow-heif, RAW via rawpy) ─
+
+_HEIF_OK = False
+try:  # pragma: no cover - depends on optional package
+    import pillow_heif
+    pillow_heif.register_heif_opener()
+    try:
+        pillow_heif.register_avif_opener()
+    except Exception:
+        pass
+    _HEIF_OK = True
+except Exception:
+    pass
+
+
+def open_image(path):
+    """
+    Open any supported still image as a PIL Image.
+
+    RAW files use the embedded preview JPEG via rawpy when available (fast,
+    already colour-rendered by the camera). Raises on failure.
+    """
+    from PIL import Image
+    ext = os.path.splitext(path)[1].lower()
+    if ext in RAW_EXTENSIONS:
+        try:
+            import io
+            import rawpy
+            with rawpy.imread(path) as raw:
+                try:
+                    thumb = raw.extract_thumb()
+                    if thumb.format == rawpy.ThumbFormat.JPEG:
+                        return Image.open(io.BytesIO(thumb.data))
+                    return Image.fromarray(thumb.data)
+                except Exception:
+                    return Image.fromarray(raw.postprocess(half_size=True, use_camera_wb=True))
+        except ImportError:
+            pass  # fall through: DNG/TIFF-based RAWs often open with Pillow
+    img = Image.open(path)
+    return img
 
 
 # ── EXIF ──────────────────────────────────────────────────────────────
@@ -28,44 +74,134 @@ def get_exif_data(image_path):
         with open(image_path, 'rb') as f:
             return exifread.process_file(f, details=False)
     except Exception as exc:
-        log.warning("EXIF read failed for %s: %s", image_path, exc)
+        log.debug("EXIF read failed for %s: %s", image_path, exc)
         return {}
 
 
-def extract_date(tags):
-    """Return (year, month) from EXIF tags, or (None, None)."""
-    for tag in ('Image DateTime', 'EXIF DateTimeOriginal', 'EXIF DateTimeDigitized'):
+def _parse_exif_datetime(value) -> datetime | None:
+    s = str(value).strip().replace('\x00', '')
+    for fmt in ('%Y:%m:%d %H:%M:%S', '%Y-%m-%d %H:%M:%S', '%Y:%m:%d %H:%M', '%Y:%m:%d'):
+        try:
+            dt = datetime.strptime(s[:len(datetime.now().strftime(fmt))], fmt)
+            if _MIN_YEAR <= dt.year <= _MAX_YEAR:
+                return dt
+        except (ValueError, TypeError):
+            continue
+    return None
+
+
+def extract_datetime(tags) -> datetime | None:
+    """
+    Full capture timestamp from EXIF.
+
+    DateTimeOriginal (shutter press) wins over DateTimeDigitized, and both win
+    over 'Image DateTime', which editors overwrite on every save.
+    """
+    for tag in ('EXIF DateTimeOriginal', 'EXIF DateTimeDigitized', 'Image DateTime'):
         if tag in tags:
-            try:
-                dt = datetime.strptime(str(tags[tag]), '%Y:%m:%d %H:%M:%S')
-                return dt.year, dt.month
-            except (ValueError, TypeError):
-                pass
-    return None, None
+            dt = _parse_exif_datetime(tags[tag])
+            if dt:
+                return dt
+    return None
+
+
+def extract_date(tags):
+    """Return (year, month) from EXIF tags, or (None, None). (Legacy API.)"""
+    dt = extract_datetime(tags)
+    return (dt.year, dt.month) if dt else (None, None)
+
+
+_FILENAME_DT_PATTERNS = (
+    # IMG_20230514_153012, PXL_20230514_153012123, 2023-05-14 15.30.12, 20230514-153012
+    re.compile(r'(?<!\d)((?:19|20)\d{2})[-_.]?(\d{2})[-_.]?(\d{2})[ _\-T.]?(\d{2})[-_.:]?(\d{2})[-_.:]?(\d{2})(?:\d{3})?(?!\d)'),
+    re.compile(r'(?<!\d)((?:19|20)\d{2})[-_.]?(\d{2})[-_.]?(\d{2})(?!\d)'),
+)
+
+
+def extract_datetime_from_filename(filename) -> datetime | None:
+    """Parse a capture time from common camera/phone file naming schemes."""
+    for pat in _FILENAME_DT_PATTERNS:
+        m = pat.search(filename)
+        if not m:
+            continue
+        try:
+            parts = [int(g) for g in m.groups()]
+            dt = datetime(*parts)
+            if _MIN_YEAR <= dt.year <= _MAX_YEAR:
+                return dt
+        except ValueError:
+            continue
+    return None
 
 
 def extract_date_from_filename(filename):
-    """Fallback: parse YYYY-MM-DD or YYYYMMDD from filename."""
-    for pat in (r'(\d{4})[_\-](\d{2})[_\-](\d{2})', r'(\d{4})(\d{2})(\d{2})'):
-        m = re.search(pat, filename)
-        if m:
-            try:
-                y, mo = int(m.group(1)), int(m.group(2))
-                if 1990 <= y <= 2100 and 1 <= mo <= 12:
-                    return y, mo
-            except ValueError:
-                pass
-    return None, None
+    """Legacy API: (year, month) parsed from a filename, or (None, None)."""
+    dt = extract_datetime_from_filename(filename)
+    return (dt.year, dt.month) if dt else (None, None)
+
+
+def _clean_str(value, limit=120) -> str | None:
+    s = str(value).strip().strip('\x00').strip()
+    return s[:limit] or None
+
+
+def extract_camera(tags) -> dict:
+    """Camera make/model/lens from EXIF (values may be None)."""
+    make = _clean_str(tags['Image Make']) if 'Image Make' in tags else None
+    model = _clean_str(tags['Image Model']) if 'Image Model' in tags else None
+    lens = _clean_str(tags['EXIF LensModel']) if 'EXIF LensModel' in tags else None
+    # Many vendors repeat the make in the model ("Canon Canon EOS R5").
+    if make and model and model.lower().startswith(make.split()[0].lower()):
+        make = make.split()[0]
+    return {"camera_make": make, "camera_model": model, "lens_model": lens}
 
 
 def _convert_to_degrees(value):
+    """EXIF rational triple → decimal degrees, or None when malformed."""
     try:
-        d = float(value.values[0].num) / float(value.values[0].den)
-        m = float(value.values[1].num) / float(value.values[1].den)
-        s = float(value.values[2].num) / float(value.values[2].den)
+        vals = value.values
+        d = float(vals[0].num) / float(vals[0].den)
+        m = float(vals[1].num) / float(vals[1].den) if len(vals) > 1 else 0.0
+        s = float(vals[2].num) / float(vals[2].den) if len(vals) > 2 else 0.0
         return d + (m / 60.0) + (s / 3600.0)
-    except (AttributeError, ZeroDivisionError, IndexError):
-        return 0.0
+    except (AttributeError, ZeroDivisionError, IndexError, TypeError, ValueError):
+        return None
+
+
+_GEO_LOCK = threading.Lock()
+
+
+def reverse_geocode(lat, lon) -> str | None:
+    """Offline reverse geocoding → 'City_CC' (reverse_geocoder bundles its DB)."""
+    try:
+        import reverse_geocoder as rg
+        with _GEO_LOCK:  # rg's lazy singleton is not thread-safe on first use
+            results = rg.search([(lat, lon)], mode=1, verbose=False)
+        if results:
+            return f"{results[0]['name']}_{results[0]['cc']}"
+    except Exception as exc:
+        log.debug("Reverse geocode failed: %s", exc)
+    return None
+
+
+def extract_gps(tags):
+    """Return (lat, lon) from GPS EXIF tags, or None."""
+    required = ('GPS GPSLatitude', 'GPS GPSLatitudeRef', 'GPS GPSLongitude', 'GPS GPSLongitudeRef')
+    if not all(k in tags for k in required):
+        return None
+    lat = _convert_to_degrees(tags['GPS GPSLatitude'])
+    lon = _convert_to_degrees(tags['GPS GPSLongitude'])
+    if lat is None or lon is None:
+        return None
+    if str(tags['GPS GPSLatitudeRef'].values).upper().startswith('S'):
+        lat = -lat
+    if str(tags['GPS GPSLongitudeRef'].values).upper().startswith('W'):
+        lon = -lon
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        return None
+    if abs(lat) < 1e-6 and abs(lon) < 1e-6:  # "Null Island" — no fix recorded
+        return None
+    return round(lat, 6), round(lon, 6)
 
 
 def extract_location(tags):
@@ -73,23 +209,117 @@ def extract_location(tags):
     Return (city_str, lat, lon) from GPS EXIF tags, or None.
     city_str format: 'CityName_CC'  e.g. 'Paris_FR'
     """
-    required = ('GPS GPSLatitude', 'GPS GPSLatitudeRef', 'GPS GPSLongitude', 'GPS GPSLongitudeRef')
-    if not all(k in tags for k in required):
+    gps = extract_gps(tags)
+    if not gps:
         return None
+    lat, lon = gps
+    city = reverse_geocode(lat, lon)
+    return (city or "Unknown_Location"), lat, lon
+
+
+# ── Video metadata ────────────────────────────────────────────────────
+
+_QT_EPOCH = datetime(1904, 1, 1, tzinfo=timezone.utc)
+
+
+def _mp4_creation_time(path) -> datetime | None:
+    """
+    Read creation_time from the 'mvhd' atom of MP4/MOV/3GP/M4V files.
+
+    Walks top-level boxes to 'moov' without loading the file. Returns a naive
+    UTC datetime, or None.
+    """
     try:
-        lat = _convert_to_degrees(tags['GPS GPSLatitude'])
-        if tags['GPS GPSLatitudeRef'].values[0] != 'N':
-            lat = -lat
-        lon = _convert_to_degrees(tags['GPS GPSLongitude'])
-        if tags['GPS GPSLongitudeRef'].values[0] != 'E':
-            lon = -lon
-        results = rg.search((lat, lon))
-        if results:
-            city_str = f"{results[0]['name']}_{results[0]['cc']}"
-            return city_str, round(lat, 6), round(lon, 6)
+        size = os.path.getsize(path)
+        with open(path, 'rb') as f:
+            pos = 0
+            while pos + 8 <= size:
+                f.seek(pos)
+                hdr = f.read(8)
+                if len(hdr) < 8:
+                    return None
+                box_size, box_type = struct.unpack('>I4s', hdr)
+                header_len = 8
+                if box_size == 1:
+                    box_size = struct.unpack('>Q', f.read(8))[0]
+                    header_len = 16
+                elif box_size == 0:
+                    box_size = size - pos
+                if box_size < header_len:
+                    return None
+                if box_type == b'moov':
+                    end = pos + box_size
+                    inner = pos + header_len
+                    while inner + 8 <= end:
+                        f.seek(inner)
+                        ih = f.read(8)
+                        isz, ityp = struct.unpack('>I4s', ih)
+                        if isz < 8:
+                            return None
+                        if ityp == b'mvhd':
+                            version = f.read(1)[0]
+                            f.read(3)  # flags
+                            if version == 1:
+                                secs = struct.unpack('>Q', f.read(8))[0]
+                            else:
+                                secs = struct.unpack('>I', f.read(4))[0]
+                            if secs == 0:
+                                return None
+                            dt = (_QT_EPOCH + timedelta(seconds=secs)).replace(tzinfo=None)
+                            return dt if _MIN_YEAR <= dt.year <= _MAX_YEAR else None
+                        inner += isz
+                    return None
+                pos += box_size
     except Exception as exc:
-        log.debug("Reverse geocode failed: %s", exc)
+        log.debug("mvhd parse failed for %s: %s", path, exc)
     return None
+
+
+def extract_datetime_video(video_path) -> datetime | None:
+    """Capture time for a video: container metadata → filename → file mtime."""
+    dt = None
+    if os.path.splitext(video_path)[1].lower() in ('.mp4', '.mov', '.m4v', '.3gp', '.3g2'):
+        dt = _mp4_creation_time(video_path)
+    if not dt:
+        dt = extract_datetime_from_filename(os.path.basename(video_path))
+    if not dt:
+        try:
+            dt = datetime.fromtimestamp(os.path.getmtime(video_path))
+        except OSError:
+            dt = None
+    return dt
+
+
+def extract_date_video(video_path):
+    """Legacy API: (year, month) for a video, or (None, None)."""
+    dt = extract_datetime_video(video_path)
+    return (dt.year, dt.month) if dt else (None, None)
+
+
+# ── Hashing ───────────────────────────────────────────────────────────
+
+def file_sha256(path) -> str | None:
+    """SHA-256 of a file's bytes — the exact-duplicate fingerprint."""
+    try:
+        h = hashlib.sha256()
+        with open(path, 'rb') as f:
+            for chunk in iter(lambda: f.read(HASH_CHUNK), b''):
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError as exc:
+        log.debug("Hash failed for %s: %s", path, exc)
+        return None
+
+
+def files_identical(a, b) -> bool:
+    """True only if both files exist and have identical bytes."""
+    try:
+        if os.path.getsize(a) != os.path.getsize(b):
+            return False
+    except OSError:
+        return False
+    ha = file_sha256(a)
+    return ha is not None and ha == file_sha256(b)
 
 
 # ── Face extraction (facenet-pytorch — no TensorFlow) ─────────────────
@@ -97,30 +327,37 @@ def extract_location(tags):
 _MTCNN = None
 _RESNET = None
 _FACE_DEVICE = None
+_FACE_LOCK = threading.Lock()
+_FACE_MAX_SIDE = 1600   # downscale huge photos before detection (speed, same accuracy)
 
 
 def _get_face_models():
     """Load and cache MTCNN detector + FaceNet embedding model (PyTorch)."""
     global _MTCNN, _RESNET, _FACE_DEVICE
     if _MTCNN is None:
-        import torch
-        from facenet_pytorch import MTCNN, InceptionResnetV1
-        _FACE_DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'
-        _MTCNN   = MTCNN(keep_all=True, device=_FACE_DEVICE, post_process=False)
-        _RESNET  = InceptionResnetV1(pretrained='vggface2').eval().to(_FACE_DEVICE)
-        log.info("FaceNet (facenet-pytorch) loaded on %s.", _FACE_DEVICE)
+        with _FACE_LOCK:
+            if _MTCNN is None:
+                import torch
+                from facenet_pytorch import MTCNN, InceptionResnetV1
+                _FACE_DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'
+                _RESNET = InceptionResnetV1(pretrained='vggface2').eval().to(_FACE_DEVICE)
+                _MTCNN = MTCNN(keep_all=True, device=_FACE_DEVICE, post_process=False)
+                log.info("FaceNet (facenet-pytorch) loaded on %s.", _FACE_DEVICE)
     return _MTCNN, _RESNET, _FACE_DEVICE
 
 
 def _embeddings_from_pil(img):
     """
-    Detect faces in a PIL image and return a list of 512-dim numpy embeddings.
+    Detect faces in a PIL image and return a list of 512-dim embeddings.
     Returns [] if no faces found or on any error.
     """
     try:
         import torch
-        from PIL import Image as _PILImage
         mtcnn, resnet, device = _get_face_models()
+
+        if max(img.size) > _FACE_MAX_SIDE:
+            img = img.copy()
+            img.thumbnail((_FACE_MAX_SIDE, _FACE_MAX_SIDE))
 
         # MTCNN returns a batch tensor of aligned face crops (N, 3, 160, 160) or None
         faces = mtcnn(img)
@@ -144,39 +381,41 @@ def _embeddings_from_pil(img):
 def extract_faces_deepface(image_path):
     """Extract 512-dim face embeddings from a still image."""
     try:
-        from PIL import Image
-        img = Image.open(image_path).convert('RGB')
+        from PIL import ImageOps
+        with open_image(image_path) as raw:
+            img = ImageOps.exif_transpose(raw).convert('RGB')
         return _embeddings_from_pil(img)
     except Exception as exc:
         log.debug("Face extraction failed for %s: %s", image_path, exc)
         return []
 
 
-def extract_date_video(video_path):
-    """Return (year, month) from video file mtime."""
+def grab_video_frame(video_path, fraction=0.5):
+    """Return a PIL RGB frame at `fraction` through the video, or None."""
+    import cv2
+    from PIL import Image as PILImage
+    cap = cv2.VideoCapture(video_path)
     try:
-        dt = datetime.fromtimestamp(os.path.getmtime(video_path))
-        return dt.year, dt.month
-    except OSError:
-        return None, None
+        if not cap.isOpened():
+            return None
+        fc = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        if fc > 0:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, int(fc * fraction))
+        ret, frame = cap.read()
+        if not ret:
+            return None
+        return PILImage.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+    finally:
+        cap.release()
 
 
 def extract_faces_deepface_video(video_path):
     """Extract face embeddings from 3 evenly-spaced video frames."""
-    cap = cv2.VideoCapture(video_path)
-    if not cap.isOpened():
-        return []
-    from PIL import Image as PILImage
-    frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     embeddings = []
-    if frame_count > 0:
-        for pct in (0.25, 0.50, 0.75):
-            cap.set(cv2.CAP_PROP_POS_FRAMES, int(frame_count * pct))
-            ret, frame = cap.read()
-            if ret:
-                img = PILImage.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-                embeddings.extend(_embeddings_from_pil(img))
-    cap.release()
+    for pct in (0.25, 0.50, 0.75):
+        frame = grab_video_frame(video_path, pct)
+        if frame is not None:
+            embeddings.extend(_embeddings_from_pil(frame))
     return embeddings
 
 
@@ -184,6 +423,7 @@ def group_faces(embeddings):
     """Cluster face embeddings with DBSCAN. Returns integer label array."""
     if not embeddings:
         return []
+    from sklearn.cluster import DBSCAN
     X = np.array(embeddings, dtype=np.float32)
     clustering = DBSCAN(eps=FACE_EPS, min_samples=FACE_MIN_SAMPLES, metric="cosine")
     clustering.fit(X)
@@ -193,20 +433,27 @@ def group_faces(embeddings):
 # ── File I/O ──────────────────────────────────────────────────────────
 
 def robust_copy(src, dst):
-    """Copy src → dst chunk-by-chunk, salvaging partial data from corrupted drives."""
+    """
+    Copy src → dst chunk-by-chunk, salvaging what can be read from a failing
+    drive. Returns True for a complete copy, False for partial/failed.
+    """
+    complete = True
     try:
         with open(src, 'rb') as fsrc, open(dst, 'wb') as fdst:
             while True:
                 try:
                     chunk = fsrc.read(65536)
-                    if not chunk:
-                        break
-                    fdst.write(chunk)
                 except OSError as exc:
-                    log.warning("Chunk read error from %s (recovering): %s", src, exc)
+                    log.warning("Chunk read error from %s (salvaged partial file): %s", src, exc)
+                    complete = False
                     break
+                if not chunk:
+                    break
+                fdst.write(chunk)
     except Exception as exc:
         log.error("robust_copy failed %s → %s: %s", src, dst, exc)
+        return False
+    return complete
 
 
 def detect_magic_type(filepath):
@@ -226,7 +473,7 @@ def detect_magic_type(filepath):
     if header[:3] == b'\xff\xd8\xff':                         return 'photo', '.jpg'
     if header[:8] == b'\x89PNG\r\n\x1a\n':                   return 'photo', '.png'
     if header[:6] in (b'GIF87a', b'GIF89a'):                 return 'photo', '.gif'
-    if header[:2] == b'BM':                                   return 'photo', '.bmp'
+    if header[:2] == b'BM' and len(header) >= 6:             return 'photo', '.bmp'
     if header[:4] in (b'II*\x00', b'MM\x00*'):               return 'photo', '.tiff'
     if header[:4] == b'RIFF' and header[8:12] == b'WEBP':    return 'photo', '.webp'
 
@@ -234,8 +481,14 @@ def detect_magic_type(filepath):
         brand = header[8:12]
         if brand in (b'heic', b'heix', b'hevc', b'hevx', b'mif1', b'msf1'):
             return 'photo', '.heic'
-        if brand in (b'isom', b'iso2', b'mp41', b'mp42', b'M4V ', b'M4A ', b'qt  ', b'avc1'):
-            return 'video', '.mp4'
+        if brand in (b'avif', b'avis'):
+            return 'photo', '.avif'
+        if brand in (b'M4A ', b'M4B ', b'M4P '):
+            return None, None  # audio — not a library item
+        if brand in (b'qt  ',):
+            return 'video', '.mov'
+        if brand in (b'3gp4', b'3gp5', b'3gp6', b'3g2a'):
+            return 'video', '.3gp'
         return 'video', '.mp4'
 
     if header[:4] == b'RIFF' and header[8:12] == b'AVI ':    return 'video', '.avi'
@@ -246,48 +499,67 @@ def detect_magic_type(filepath):
 
 # ── Privacy: metadata stripping ───────────────────────────────────────
 
+_STRIP_FORMATS = {'JPEG': 'JPEG', 'MPO': 'JPEG', 'PNG': 'PNG', 'WEBP': 'WEBP',
+                  'TIFF': 'TIFF', 'BMP': 'BMP', 'GIF': 'GIF'}
+
+
 def strip_metadata_copy(src_path: str, dst_path: str) -> bool:
     """
-    Write a copy of an image to dst_path with ALL EXIF/GPS/metadata removed.
+    Write a copy of an image to dst_path with ALL EXIF/GPS/XMP/IPTC removed.
 
-    Re-encodes the pixel data only, so location, camera, timestamps and any
-    other embedded metadata are gone. Returns True on success.
+    Pixels are re-encoded into a brand-new image object, so nothing from the
+    original container survives. Orientation is baked into the pixels first so
+    the stripped copy is not displayed sideways. Formats that can't be written
+    (HEIC, RAW) are converted to JPEG and dst_path's extension is adjusted.
 
-    For video files (which PIL cannot re-encode) the file is copied verbatim
-    and False is returned so the caller can warn the user.
+    Returns True on success. On ANY failure nothing is left at dst_path —
+    never falls back to copying the original, which would leak its metadata.
+    Video files are refused (return False): their metadata can't be stripped.
     """
-    from PIL import Image as _PILImage
+    from PIL import Image as _PILImage, ImageOps
 
     ext = os.path.splitext(src_path)[1].lower()
-    if ext in ('.mp4', '.mov', '.avi', '.mkv', '.wmv', '.flv', '.webm', '.m4v', '.3gp'):
-        try:
-            robust_copy(src_path, dst_path)
-        except Exception as exc:
-            log.error("Video copy failed %s: %s", src_path, exc)
+    if ext in VIDEO_EXTENSIONS:
         return False
 
     try:
-        with _PILImage.open(src_path) as im:
-            # Drop the EXIF block by copying pixel data into a fresh image.
-            clean = _PILImage.new(im.mode, im.size)
-            clean.putdata(list(im.getdata()))
-            save_kwargs = {}
-            if im.format == 'JPEG' or ext in ('.jpg', '.jpeg'):
-                save_kwargs = {'quality': 95, 'subsampling': 0}
-            # exif is intentionally omitted → metadata removed
-            clean.save(dst_path, format=im.format, **save_kwargs)
+        with open_image(src_path) as im:
+            fmt = _STRIP_FORMATS.get((im.format or '').upper())
+            upright = ImageOps.exif_transpose(im)
+            mode = upright.mode
+            if fmt in (None, 'JPEG') and mode not in ('RGB', 'L'):
+                upright = upright.convert('RGB')
+            clean = _PILImage.new(upright.mode, upright.size)
+            clean.paste(upright)
+            if upright.mode == 'P' and upright.getpalette():
+                clean.putpalette(upright.getpalette())
+        if fmt is None:
+            fmt = 'JPEG'
+            dst_path = os.path.splitext(dst_path)[0] + '.jpg'
+        save_kwargs = {}
+        if fmt == 'JPEG':
+            save_kwargs = {'quality': 95, 'subsampling': 0, 'optimize': True}
+        # exif / icc_profile / pnginfo intentionally omitted → metadata removed
+        clean.save(dst_path, format=fmt, **save_kwargs)
         return True
     except Exception as exc:
         log.error("strip_metadata_copy failed for %s: %s", src_path, exc)
         try:
-            robust_copy(src_path, dst_path)
-        except Exception:
+            if os.path.exists(dst_path):
+                os.remove(dst_path)
+        except OSError:
             pass
         return False
 
 
 # ── XML safety ────────────────────────────────────────────────────────
 
+_XML_INVALID = re.compile('[\x00-\x08\x0b\x0c\x0e-\x1f]')
+
+
 def xml_escape(value: str) -> str:
-    """Escape a string for safe embedding in XML/XMP content."""
-    return _saxutils.escape(value) if value else ""
+    """Escape a string for safe embedding in XML/XMP content (attrs too)."""
+    if not value:
+        return ""
+    value = _XML_INVALID.sub('', str(value))
+    return _saxutils.escape(value, {'"': '&quot;', "'": '&apos;'})

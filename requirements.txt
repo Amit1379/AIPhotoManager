@@ -1,4 +1,4 @@
-﻿# AI Photo Manager — exact pinned versions for Python 3.14 on Windows x64
+# AI Photo Manager — exact pinned versions for Python 3.14 on Windows x64
 # Install on a fresh machine:
 #   python -m venv venv
 #   venv\Scripts\pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
@@ -40,3 +40,7 @@ PyYAML==6.0.3
 wrapt==2.2.1
 charset-normalizer==3.4.7
 typing_extensions==4.15.0
+
+# Optional — enable when available for your Python version:
+#   pillow-heif   → HEIC/AVIF previews and AI on iPhone photos
+#   rawpy         → RAW previews and AI (CR2/NEF/ARW/DNG …)

@@ -1,14 +1,13 @@
-﻿"""
+"""
 app_logger.py — Centralised logging setup.
 Import get_logger() in every module instead of using print().
 """
 
 import logging
 import os
-from config import LOG_LEVEL, LOG_FORMAT, LOG_DATE_FORMAT
+from config import LOG_LEVEL, LOG_FORMAT, LOG_DATE_FORMAT, DATA_DIR
 
-_PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
-_LOG_FILE = os.path.join(_PROJECT_DIR, "aiphotomgr.log")
+_LOG_FILE = os.path.join(DATA_DIR, "aiphotomgr.log")
 
 _configured = False
 
@@ -22,6 +21,9 @@ def configure_logging():
 
     root = logging.getLogger()
     root.setLevel(level)
+    # Third-party HTTP clients log every request at INFO — keep the log useful.
+    for noisy in ("httpx", "httpcore", "urllib3", "huggingface_hub", "PIL"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
 
     # Console handler
     ch = logging.StreamHandler()

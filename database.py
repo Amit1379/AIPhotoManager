@@ -1,4 +1,5 @@
 import os
+import logging
 from sqlalchemy import (
     create_engine, Column, Integer, String, Float,
     ForeignKey, DateTime, Text, UniqueConstraint, event,
@@ -6,7 +7,10 @@ from sqlalchemy import (
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 from sqlalchemy import text
 
-_PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
+from config import DATA_DIR
+
+_PROJECT_DIR = DATA_DIR   # kept for backwards-compatible imports
+_log = logging.getLogger(__name__)
 
 Base = declarative_base()
 
@@ -19,6 +23,7 @@ class Media(Base):
     filename       = Column(String,  nullable=False)
     media_type     = Column(String,  nullable=False, index=True)   # 'photo' | 'video'
     phash          = Column(String,  nullable=True, index=True)
+    content_hash   = Column(String,  nullable=True, index=True)  # SHA-256 of file bytes (exact dedupe)
     filesize_bytes = Column(Integer, nullable=True)
 
     date_taken     = Column(DateTime, nullable=True, index=True)
@@ -29,6 +34,12 @@ class Media(Base):
     tags           = Column(Text,     nullable=True)   # JSON list
     is_favorite    = Column(Integer,  nullable=True, default=0, index=True)  # 0/1 star toggle
     rating         = Column(Integer,  nullable=True, default=0)              # 0–5 stars
+    camera_make    = Column(String,   nullable=True)
+    camera_model   = Column(String,   nullable=True, index=True)
+    lens_model     = Column(String,   nullable=True)
+    width          = Column(Integer,  nullable=True)
+    height         = Column(Integer,  nullable=True)
+    imported_at    = Column(DateTime, nullable=True)
 
     faces         = relationship("FaceLink",        back_populates="media", cascade="all, delete-orphan")
     semantic_data = relationship("SemanticEmbedding", uselist=False, back_populates="media", cascade="all, delete-orphan")
@@ -41,6 +52,9 @@ class FaceLink(Base):
     id           = Column(Integer, primary_key=True)
     media_id     = Column(Integer, ForeignKey('media.id', ondelete='CASCADE'), index=True)
     person_label = Column(String,  nullable=False, index=True)
+    # 512-d FaceNet embedding (JSON). Lets new imports be matched against
+    # people already known instead of re-clustering from scratch.
+    embedding_json = Column(Text,  nullable=True)
 
     media = relationship("Media", back_populates="faces")
 
@@ -49,7 +63,7 @@ class SemanticEmbedding(Base):
     __tablename__ = 'semantic_embeddings'
 
     id             = Column(Integer, primary_key=True)
-    media_id       = Column(Integer, ForeignKey('media.id', ondelete='CASCADE'))
+    media_id       = Column(Integer, ForeignKey('media.id', ondelete='CASCADE'), index=True)
     embedding_json = Column(Text,    nullable=False)
 
     media = relationship("Media", back_populates="semantic_data")
@@ -75,8 +89,8 @@ class AlbumMedia(Base):
     __table_args__ = (UniqueConstraint('album_id', 'media_id'),)
 
     id       = Column(Integer, primary_key=True)
-    album_id = Column(Integer, ForeignKey('albums.id',  ondelete='CASCADE'))
-    media_id = Column(Integer, ForeignKey('media.id',   ondelete='CASCADE'))
+    album_id = Column(Integer, ForeignKey('albums.id',  ondelete='CASCADE'), index=True)
+    media_id = Column(Integer, ForeignKey('media.id',   ondelete='CASCADE'), index=True)
 
     album = relationship("Album", back_populates="items")
     media = relationship("Media", back_populates="album_links")
@@ -110,6 +124,8 @@ def _apply_pragmas(dbapi_conn, _record):
     cur.execute("PRAGMA cache_size=-65536")
     cur.execute("PRAGMA temp_store=MEMORY")
     cur.execute("PRAGMA mmap_size=268435456")
+    # Enforce ON DELETE CASCADE so bulk deletes never leave orphans behind.
+    cur.execute("PRAGMA foreign_keys=ON")
     cur.close()
 
 
@@ -131,6 +147,14 @@ def _migrate_schema():
         ("media", "lon",            "REAL"),
         ("media", "is_favorite",    "INTEGER"),
         ("media", "rating",         "INTEGER"),
+        ("media", "content_hash",   "TEXT"),
+        ("media", "camera_make",    "TEXT"),
+        ("media", "camera_model",   "TEXT"),
+        ("media", "lens_model",     "TEXT"),
+        ("media", "width",          "INTEGER"),
+        ("media", "height",         "INTEGER"),
+        ("media", "imported_at",    "DATETIME"),
+        ("face_links", "embedding_json", "TEXT"),
     ]
     # Performance indexes — created on existing DBs that predate index=True.
     # CREATE INDEX IF NOT EXISTS is idempotent and cheap to re-run.
@@ -141,6 +165,11 @@ def _migrate_schema():
         ("ix_face_links_person_label","face_links", "person_label"),
         ("ix_face_links_media_id",    "face_links", "media_id"),
         ("ix_media_is_favorite",      "media",      "is_favorite"),
+        ("ix_media_content_hash",     "media",      "content_hash"),
+        ("ix_media_camera_model",     "media",      "camera_model"),
+        ("ix_semantic_embeddings_media_id", "semantic_embeddings", "media_id"),
+        ("ix_album_media_album_id",   "album_media", "album_id"),
+        ("ix_album_media_media_id",   "album_media", "media_id"),
     ]
     with engine.connect() as conn:
         from sqlalchemy import inspect as sa_inspect
@@ -152,8 +181,9 @@ def _migrate_schema():
                     if col not in existing:
                         conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {col_type}"))
                         conn.commit()
-            except Exception:
-                pass
+                        _log.info("Migrated schema: added %s.%s", table, col)
+            except Exception as exc:
+                _log.warning("Schema migration %s.%s failed: %s", table, col, exc)
         existing_tables = set(insp.get_table_names())
         for idx_name, table, col in index_migrations:
             try:
@@ -162,11 +192,21 @@ def _migrate_schema():
                         f"CREATE INDEX IF NOT EXISTS {idx_name} ON {table} ({col})"
                     ))
                     conn.commit()
-            except Exception:
-                pass
+            except Exception as exc:
+                _log.warning("Index migration %s failed: %s", idx_name, exc)
         # Keep the query planner's statistics current for fast plans.
         try:
             conn.execute(text("ANALYZE"))
             conn.commit()
-        except Exception:
-            pass
+        except Exception as exc:
+            _log.debug("ANALYZE failed: %s", exc)
+
+
+def reset_database():
+    """Close every pooled connection and delete the DB files (WAL included)."""
+    engine.dispose()
+    for suffix in ("", "-wal", "-shm"):
+        path = _DB_PATH + suffix
+        if os.path.exists(path):
+            os.remove(path)
+    init_db()

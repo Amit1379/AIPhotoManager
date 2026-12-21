@@ -16,3 +16,7 @@ primaryColor = "#1a508b"
 backgroundColor = "#0e1117"
 secondaryBackgroundColor = "#1a1a2e"
 textColor = "#e0e0e0"
+
+[client]
+toolbarMode = "minimal"   # hide developer menu / Deploy button
+showErrorDetails = false  # never show stack traces (paths, internals) in the UI

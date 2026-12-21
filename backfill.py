@@ -22,6 +22,8 @@ _state = {
     "running":   False,   # currently in progress
     "done":      0,       # photos processed so far
     "total":     0,       # photos that needed backfill at start
+    "added":     0,       # embeddings actually stored
+    "failed":    0,       # unreadable / missing files
     "finished":  False,   # completed successfully
     "started_at": None,
     "ended_at":  None,
@@ -56,34 +58,42 @@ def _count_missing() -> int:
 
 
 def _run_backfill(semantic_engine):
+    import os
     from database import SessionLocal, Media, SemanticEmbedding
     s = SessionLocal()
+    added = failed = 0
     try:
         photos = (
-            s.query(Media)
+            s.query(Media.id, Media.filepath)
              .filter(Media.media_type == 'photo')
              .outerjoin(SemanticEmbedding)
              .filter(SemanticEmbedding.id.is_(None))
              .all()
         )
         total = len(photos)
-        _set(total=total, done=0, running=True, finished=False,
+        _set(total=total, done=0, added=0, failed=0, running=True, finished=False,
              started_at=datetime.now(), error=None)
         log.info("Backfill started: %d photos need embeddings.", total)
 
         for i in range(0, total, BACKFILL_BATCH_SIZE):
-            batch  = photos[i:i + BACKFILL_BATCH_SIZE]
-            paths  = [m.filepath for m in batch]
-            results = semantic_engine.extract_batch_embeddings(paths, batch_size=BACKFILL_BATCH_SIZE)
-            for m in batch:
-                emb = results.get(m.filepath)
-                if emb:
-                    s.add(SemanticEmbedding(media_id=m.id, embedding_json=emb))
-            s.commit()
-            _set(done=min(i + BACKFILL_BATCH_SIZE, total))
+            batch = [(mid, p) for mid, p in photos[i:i + BACKFILL_BATCH_SIZE] if os.path.exists(p)]
+            failed += min(BACKFILL_BATCH_SIZE, total - i) - len(batch)
+            if batch:
+                results = semantic_engine.extract_batch_embeddings(
+                    [p for _, p in batch], batch_size=BACKFILL_BATCH_SIZE)
+                for mid, p in batch:
+                    emb = results.get(p)
+                    if emb:
+                        s.add(SemanticEmbedding(media_id=mid, embedding_json=emb))
+                        added += 1
+                    else:
+                        failed += 1
+                s.commit()
+            _set(done=min(i + BACKFILL_BATCH_SIZE, total), added=added, failed=failed)
 
-        _set(running=False, finished=True, ended_at=datetime.now(), done=total)
-        log.info("Backfill complete: %d embeddings added.", total)
+        _set(running=False, finished=True, ended_at=datetime.now(), done=total,
+             added=added, failed=failed)
+        log.info("Backfill complete: %d embeddings added, %d failed/missing.", added, failed)
 
     except Exception as exc:
         log.error("Backfill failed: %s", exc)
