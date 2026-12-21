@@ -4,7 +4,6 @@ import xml.etree.ElementTree as ET
 from datetime import datetime
 
 import numpy as np
-import pytest
 
 import scanner
 from database import SessionLocal, Media, FaceLink, SemanticEmbedding, Album, AlbumMedia

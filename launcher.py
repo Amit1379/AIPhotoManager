@@ -21,7 +21,6 @@ import threading
 import time
 import webbrowser
 import pathlib
-import shutil
 import tkinter as tk
 from tkinter import ttk, messagebox
 
@@ -43,7 +42,7 @@ def _find_resource(filename: str) -> pathlib.Path:
     Locate a bundled resource file.
     Search order:
       1. Next to launcher.exe  (Inno Setup install, or dev run from project root)
-      2. Inside _internal/     (PyInstaller data bundle — running from dist\launcher\)
+      2. Inside _internal/     (PyInstaller data bundle — running from dist/launcher/)
     """
     p = APP_DIR / filename
     if p.exists():

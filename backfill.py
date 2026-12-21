@@ -5,6 +5,10 @@ Runs once at app startup (if BACKFILL_ON_STARTUP is True) and fills in
 SemanticEmbedding rows for any photos that were imported without them.
 Progress is stored in a module-level dict so every Streamlit rerun can
 read it without hitting the DB.
+
+If a photo's original is unavailable (moved, deleted, drive unplugged) the
+cached preview is indexed instead — CLIP works at 224 px, so previews give
+practically the same search results (like Lightroom's Smart Previews).
 """
 
 import threading
@@ -24,6 +28,7 @@ _state = {
     "total":     0,       # photos that needed backfill at start
     "added":     0,       # embeddings actually stored
     "failed":    0,       # unreadable / missing files
+    "from_preview": 0,    # indexed from the cached preview (original unavailable)
     "finished":  False,   # completed successfully
     "started_at": None,
     "ended_at":  None,
@@ -57,11 +62,20 @@ def _count_missing() -> int:
         s.close()
 
 
-def _run_backfill(semantic_engine):
+def _source_for(media_id, filepath):
+    """Original if readable, else the cached preview, else None."""
     import os
+    if filepath and os.path.exists(filepath):
+        return filepath
+    from config import DATA_DIR
+    thumb = os.path.join(DATA_DIR, ".cache", f"thumb_{media_id}.jpg")
+    return thumb if os.path.exists(thumb) else None
+
+
+def _run_backfill(semantic_engine):
     from database import SessionLocal, Media, SemanticEmbedding
     s = SessionLocal()
-    added = failed = 0
+    added = failed = from_preview = 0
     try:
         photos = (
             s.query(Media.id, Media.filepath)
@@ -76,24 +90,29 @@ def _run_backfill(semantic_engine):
         log.info("Backfill started: %d photos need embeddings.", total)
 
         for i in range(0, total, BACKFILL_BATCH_SIZE):
-            batch = [(mid, p) for mid, p in photos[i:i + BACKFILL_BATCH_SIZE] if os.path.exists(p)]
-            failed += min(BACKFILL_BATCH_SIZE, total - i) - len(batch)
+            chunk = photos[i:i + BACKFILL_BATCH_SIZE]
+            batch = [(mid, p, _source_for(mid, p)) for mid, p in chunk]
+            batch = [(mid, p, src) for mid, p, src in batch if src]
+            failed += len(chunk) - len(batch)
             if batch:
                 results = semantic_engine.extract_batch_embeddings(
-                    [p for _, p in batch], batch_size=BACKFILL_BATCH_SIZE)
-                for mid, p in batch:
-                    emb = results.get(p)
+                    [src for _, _, src in batch], batch_size=BACKFILL_BATCH_SIZE)
+                for mid, p, src in batch:
+                    emb = results.get(src)
                     if emb:
                         s.add(SemanticEmbedding(media_id=mid, embedding_json=emb))
                         added += 1
+                        from_preview += src != p
                     else:
                         failed += 1
                 s.commit()
-            _set(done=min(i + BACKFILL_BATCH_SIZE, total), added=added, failed=failed)
+            _set(done=min(i + BACKFILL_BATCH_SIZE, total), added=added, failed=failed,
+                 from_preview=from_preview)
 
         _set(running=False, finished=True, ended_at=datetime.now(), done=total,
              added=added, failed=failed)
-        log.info("Backfill complete: %d embeddings added, %d failed/missing.", added, failed)
+        log.info("Backfill complete: %d embeddings added (%d from previews), %d unavailable.",
+                 added, from_preview, failed)
 
     except Exception as exc:
         log.error("Backfill failed: %s", exc)
@@ -106,7 +125,16 @@ def _run_backfill(semantic_engine):
         s.close()
 
 
-def ensure_started(semantic_engine):
+def restart(semantic_engine) -> bool:
+    """Run the backfill again (e.g. from a button). Returns False if one is running."""
+    with _lock:
+        if _state["running"] or semantic_engine is None:
+            return False
+        _state["started"] = False
+    return ensure_started(semantic_engine, force=True)
+
+
+def ensure_started(semantic_engine, force=False):
     """
     Launch the backfill thread once per process lifetime.
     Safe to call on every Streamlit rerun — only starts once.
@@ -114,17 +142,18 @@ def ensure_started(semantic_engine):
     with _lock:
         if _state["started"]:
             return
-        if not BACKFILL_ON_STARTUP:
-            return
+        if not (BACKFILL_ON_STARTUP or force):
+            return False
         if semantic_engine is None:
-            return
+            return False
         _state["started"] = True
+        _state["running"] = True   # claim it before the thread starts
 
     missing = _count_missing()
     if missing == 0:
         _set(running=False, finished=True, total=0, done=0)
         log.info("Backfill: no photos missing embeddings.")
-        return
+        return True
 
     t = threading.Thread(
         target=_run_backfill,
@@ -133,3 +162,4 @@ def ensure_started(semantic_engine):
         name="clip-backfill",
     )
     t.start()
+    return True

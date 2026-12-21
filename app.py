@@ -69,6 +69,10 @@ st.markdown("""
   .brand span { color: #818cf8; }
   .stat-row { display: flex; gap: 1.1rem; color: #8b90a0; font-size: .78rem; margin: .4rem .2rem; }
   .stat-row b { color: #e6e8ee; font-weight: 600; display: block; font-size: .95rem; }
+  /* Toolbar labels never wrap letter-by-letter in narrow columns. */
+  div[data-testid="stPopover"] button p, div[data-testid="stCheckbox"] label p,
+  div[data-testid="stSelectbox"] div[data-baseweb="select"] div { white-space: nowrap; }
+  div[data-testid="stCheckbox"] label:has(input[role="switch"]) { justify-content: flex-end; }
   .empty { text-align: center; padding: 4rem 1rem; color: #8b90a0; }
   .empty h3 { color: #e6e8ee; font-weight: 600; }
 </style>
@@ -219,6 +223,18 @@ def _progress():
     return bar, txt, upd
 
 
+def _scroll_to_top():
+    """Scroll the page back to the top (after changing grid page)."""
+    import streamlit.components.v1 as components
+    components.html("""<script>
+      const d = window.parent.document;
+      for (const sel of ['[data-testid="stMain"]', '[data-testid="stAppViewContainer"]', 'section.main']) {
+        const el = d.querySelector(sel); if (el) el.scrollTo({top: 0});
+      }
+      window.parent.scrollTo({top: 0});
+    </script>""", height=0)
+
+
 def _invalidate():
     st.cache_data.clear()
 
@@ -292,19 +308,38 @@ def _library_stats():
 # ── Photo dialog: view + edit ─────────────────────────────────────────
 @st.dialog("Details", width="large")
 def _viewer(media_id: int):
+    # Previous/next move through the grid page the photo was opened from.
+    media_id = st.session_state.get("viewer_cur", media_id)
+    ids = st.session_state.get("viewer_ids") or [media_id]
+    pos = ids.index(media_id) if media_id in ids else 0
     s = SessionLocal()
     try:
         m = s.get(Media, media_id)
         if not m:
             st.error("This item no longer exists.")
             return
+        if len(ids) > 1:
+            n1, n2, n3 = st.columns([1, 6, 1], vertical_alignment="center")
+            if n1.button("", icon=":material/chevron_left:", key="viewer_prev", disabled=pos == 0,
+                         help="Previous", width="stretch"):
+                st.session_state["viewer_cur"] = ids[pos - 1]
+                st.rerun(scope="fragment")
+            n2.markdown(f"<div class='muted' style='text-align:center'>{pos + 1} of {len(ids)}</div>",
+                        unsafe_allow_html=True)
+            if n3.button("", icon=":material/chevron_right:", key="viewer_next", disabled=pos >= len(ids) - 1,
+                         help="Next", width="stretch"):
+                st.session_state["viewer_cur"] = ids[pos + 1]
+                st.rerun(scope="fragment")
         left, right = st.columns([3, 2], gap="large")
+        original_ok = os.path.exists(m.filepath)
         with left:
-            if m.media_type == 'video':
-                if os.path.exists(m.filepath):
-                    st.video(m.filepath)
-                else:
-                    st.warning("File not found on disk.")
+            if not original_ok:
+                st.caption(":material/link_off: Original file not found — showing the saved preview. "
+                           "Edits are kept in the library; re-import the folder to reconnect it.")
+            if not original_ok:
+                _show_image(m)
+            elif m.media_type == 'video':
+                st.video(m.filepath)
             else:
                 try:
                     from PIL import ImageOps
@@ -365,7 +400,7 @@ def _viewer(media_id: int):
                     _set_people(s, m, people.split(","))
                     s.commit()
                     s.refresh(m)
-                    if os.path.exists(m.filepath):
+                    if original_ok:
                         _write_sidecar(m)
                     _write_audit("edit", f"media_id={m.id} file={m.filename}")
                     _invalidate()
@@ -374,7 +409,8 @@ def _viewer(media_id: int):
                     s.rollback()
                     log.error("Edit save failed id=%d: %s", m.id, exc)
                     st.error(f"Could not save: {exc}")
-            st.caption("Saved to the library and to an XMP sidecar next to the file.")
+            st.caption("Saved to the library and to an XMP sidecar next to the file."
+                       if original_ok else "Saved to the library only (the original file is unavailable).")
     finally:
         s.close()
 
@@ -416,7 +452,8 @@ def _sidebar_status():
     ws = _watcher.get_watcher_status()
     if bf.get("running"):
         done, total = bf["done"], bf["total"]
-        st.progress(done / total if total else 0, text=f"Indexing for search · {done}/{total}")
+        st.progress(done / total if total else 0,
+                    text=f"Indexing for search · {done:,}/{total:,}" if total else "Preparing search index…")
     elif bf.get("error"):
         st.caption(":material/error: Search indexing failed — see the log.")
     if ws["running"]:
@@ -478,7 +515,11 @@ def _library_query(session, f):
 
 def _filters_ui():
     """Search bar, kind switch and a filter popover. Returns the active filter dict."""
-    c_search, c_kind, c_filter, c_sort, c_sel = st.columns([3.6, 3.7, 1.5, 1.5, 1.2], vertical_alignment="center")
+    # Two rows so nothing wraps on narrower windows:
+    #   [ search ................................ ] [ Filters ] [ Sort ]
+    #   [ All | Photos | Videos | Favorites ]                   [ Select ]
+    c_search, c_filter, c_sort = st.columns([6, 1.3, 1.5], vertical_alignment="center")
+    c_kind, c_sel = st.columns([6, 1.2], vertical_alignment="center")
     with c_search:
         query = st.text_input("Search", key="lib_search", label_visibility="collapsed",
                               placeholder="Search your photos — try “sunset at the beach”",
@@ -598,7 +639,7 @@ def _bulk_album(ids, album_id, new_name):
 def _bulk_bar(selected_ids, album_id=None):
     n = len(selected_ids)
     with st.container(border=True):
-        cols = st.columns([2.2, 1.2, 1.2, 1.2, 1.3], vertical_alignment="center")
+        cols = st.columns([1.8, 1, 1, 1.1, 1.2, 1.2, 1.2], vertical_alignment="center")
         cols[0].markdown(f"**{n} selected**" if n else "<span class='muted'>Tick items to select them</span>",
                          unsafe_allow_html=True)
         with cols[1].popover("Tag", icon=":material/sell:", disabled=not n, width="stretch"):
@@ -629,7 +670,35 @@ def _bulk_bar(selected_ids, album_id=None):
                 finally:
                     s.close()
                 _after_bulk()
-        with cols[4].popover("Remove", icon=":material/delete:", disabled=not n, width="stretch"):
+        with cols[4].popover("Fix date", icon=":material/schedule:", disabled=not n, width="stretch"):
+            st.caption("Shift capture times, e.g. when the camera clock or time zone was wrong.")
+            d1, d2, d3 = st.columns(3)
+            days = d1.number_input("Days", -3650, 3650, 0, key="bulk_shift_days")
+            hours = d2.number_input("Hours", -23, 23, 0, key="bulk_shift_hours")
+            mins = d3.number_input("Minutes", -59, 59, 0, key="bulk_shift_mins")
+            from datetime import timedelta
+            delta = timedelta(days=days, hours=hours, minutes=mins)
+            if st.button("Shift dates", type="primary", key="bulk_shift_go", width="stretch", disabled=not delta):
+                k = scanner.shift_dates(selected_ids, delta)
+                _write_audit("date_shift", f"{k} items by {delta}")
+                _after_bulk()
+        with cols[5].popover("Rename", icon=":material/drive_file_rename_outline:", disabled=not n, width="stretch"):
+            tpl = st.text_input("Name pattern", value="{date}_{time}_{name}", key="bulk_rename_tpl",
+                                help="Tokens: " + scanner.RENAME_TOKENS + ". The extension is kept.")
+            preview = scanner.rename_by_template(selected_ids, tpl, apply=False)
+            if "error" in preview:
+                st.error(preview["error"])
+            else:
+                for o, nn in preview["plan"][:4]:
+                    st.caption(f"{o} → {nn}")
+                if preview["skipped"]:
+                    st.caption(f"{preview['skipped']} unavailable files will be skipped.")
+                if st.button(f"Rename {len(preview['plan'])} files", type="primary", key="bulk_rename_go",
+                             width="stretch", disabled=not preview["plan"]):
+                    res = scanner.rename_by_template(selected_ids, tpl, apply=True)
+                    _write_audit("rename_files", f"{res['renamed']} renamed, {res['failed']} failed")
+                    _after_bulk()
+        with cols[6].popover("Remove", icon=":material/delete:", disabled=not n, width="stretch"):
             st.caption("Remove from the library only, or also move the files to the Recycle Bin.")
             if st.button("Remove from library", key="bulk_unindex", width="stretch"):
                 k = sum(scanner.delete_media_record(i, delete_file=False) for i in selected_ids)
@@ -656,6 +725,7 @@ def _card(m, select_mode):
         c1.markdown(f"<div class='card-meta'>{meta}</div>", unsafe_allow_html=True)
     if c2.button("", key=f"open_{m.id}", icon=":material/open_in_full:", type="tertiary",
                  help=f"Open {m.filename}"):
+        st.session_state["viewer_cur"] = m.id
         _viewer(m.id)
 
 
@@ -718,10 +788,13 @@ def page_library():
             }[f["sort"]]
             items = q.order_by(*order).offset(pg * GRID_PAGE).limit(GRID_PAGE).all()
 
+        if st.session_state.pop("lib_scroll_top", False):
+            _scroll_to_top()
         noun = "results" if f["query"] else ("items" if total != 1 else "item")
         st.markdown(f"<div class='muted' style='margin:.8rem 0 .2rem'>{total:,} {noun}</div>",
                     unsafe_allow_html=True)
 
+        st.session_state["viewer_ids"] = [m.id for m in items]
         if f["select"]:
             pre = _sel_prefix()
             selected = [int(k[len(pre):]) for k, v in st.session_state.items() if str(k).startswith(pre) and v]
@@ -749,12 +822,14 @@ def page_library():
             _, a, mid, b, _ = st.columns([4, 1, 1.2, 1, 4], vertical_alignment="center")
             if a.button("", icon=":material/chevron_left:", disabled=pg == 0, key="lib_prev", width="stretch"):
                 st.session_state["lib_page"] = pg - 1
+                st.session_state["lib_scroll_top"] = True
                 st.rerun()
             mid.markdown(f"<div class='muted' style='text-align:center'>{pg + 1} of {pages}</div>",
                          unsafe_allow_html=True)
             if b.button("", icon=":material/chevron_right:", disabled=pg >= pages - 1, key="lib_next",
                         width="stretch"):
                 st.session_state["lib_page"] = pg + 1
+                st.session_state["lib_scroll_top"] = True
                 st.rerun()
     finally:
         s.close()
@@ -1210,6 +1285,7 @@ def _tool_health():
         st.success("All files are present.")
     if missing:
         st.warning(f"{len(missing):,} items point to files that no longer exist (moved, renamed or deleted).")
+        _relink_ui(missing)
         st.dataframe(pd.DataFrame(missing)[["filename", "filepath"]], hide_index=True, width="stretch", height=260)
         if st.button("Remove these from the library", icon=":material/delete_sweep:"):
             n = scanner.purge_missing_records([m["id"] for m in missing])
@@ -1217,6 +1293,51 @@ def _tool_health():
             st.session_state.pop("hc_missing", None)
             _invalidate()
             st.success(f"Removed {n:,} items.")
+
+
+def _relink_ui(missing):
+    with st.container(border=True):
+        st.markdown("**Reconnect moved files**")
+        st.caption("If you moved or copied your photos to another folder or drive, point to where they are "
+                   "now. Files are matched by their position in the folder, or by name and size. Nothing is "
+                   "moved or changed on disk.")
+        if "relink_old" not in st.session_state:
+            st.session_state["relink_old"] = scanner.suggest_missing_root([m["filepath"] for m in missing])
+        old = st.text_input("Old folder (where the library expects them)", key="relink_old")
+        new = st.text_input("New folder (where they are now)", key="relink_new",
+                            placeholder="D:\\Photos", icon=":material/folder_open:")
+        c1, c2 = st.columns(2)
+        if c1.button("Preview", icon=":material/preview:", key="relink_preview", width="stretch"):
+            folder, err = _validate_dir_input(new, "New folder")
+            if err:
+                st.error(err)
+            else:
+                bar, txt, upd = _progress()
+                st.session_state["relink_res"] = (folder, scanner.relink_missing(old, folder, apply=False,
+                                                                                 progress_callback=upd))
+                bar.empty()
+                txt.empty()
+        res = st.session_state.get("relink_res")
+        if res:
+            folder, r = res
+            if "error" in r:
+                st.error(r["error"])
+            elif not r["matched"]:
+                st.info("No missing files were found in that folder.")
+            else:
+                st.success(f"Found {r['matched']:,} of {r['missing']:,} missing files"
+                           + (f" ({r['ambiguous']} have several possible matches and are skipped)"
+                              if r["ambiguous"] else "") + ".")
+                for o, n in r["samples"]:
+                    st.caption(f"{o}  →  {n}")
+                if c2.button(f"Reconnect {r['matched']:,} files", type="primary", key="relink_apply",
+                             icon=":material/link:", width="stretch"):
+                    done = scanner.relink_missing(old, folder, apply=True)
+                    _write_audit("relink", f"{done['matched']} items → {folder}")
+                    for k in ("relink_res", "hc_missing", "hc_ran"):
+                        st.session_state.pop(k, None)
+                    _invalidate()
+                    st.success(f"Reconnected {done['matched']:,} files. Run the check again to see what is left.")
 
 
 def _tool_privacy():
@@ -1279,10 +1400,18 @@ def _tool_maintenance():
         if bf.get("running"):
             st.progress(bf["done"] / bf["total"] if bf["total"] else 0,
                         text=f"Indexing {bf['done']}/{bf['total']}…")
-        elif missing:
-            st.caption(f"{missing:,} photos are not searchable (their files are missing or unreadable).")
         else:
-            st.caption("Every photo is searchable.")
+            if missing:
+                st.caption(f"{missing:,} photos are not searchable yet. Photos whose original is "
+                           "unavailable are indexed from their preview.")
+            else:
+                st.caption("Every photo is searchable.")
+            if bf.get("finished") and bf.get("total"):
+                st.caption(f"Last run: {bf['added']:,} indexed ({bf.get('from_preview', 0):,} from previews), "
+                           f"{bf['failed']:,} with neither original nor preview.")
+            if st.button("Index now", icon=":material/manage_search:", disabled=not missing or sem_engine is None):
+                backfill.restart(sem_engine)
+                st.rerun()
 
 
 def page_tools():

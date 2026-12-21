@@ -66,11 +66,47 @@ Legend: ✅ comparable · 🟡 partial · ❌ missing
 | Privacy export | ❌ on failure copied the **original with GPS**; videos copied with GPS | ✅ never falls back to the original; videos skipped and reported |
 | Error details in UI | stack traces shown | ✅ hidden (`showErrorDetails=false`) |
 
+## Requirements checklist (v1.3.0)
+
+What reviewers, vendor feature lists and user forums expect from a photo
+manager, and whether this app does it. "Tested" means exercised by the
+automated UI/flow tests (`tests/test_app_flows.py`, `tests/test_library_ops.py`)
+and checked in the browser on a copy of a 5,456-item library.
+
+| Requirement | Status |
+|---|---|
+| Import folders; keep originals; copy or move into date/place/people folders | Yes — tested |
+| Skip exact duplicates on import; review near-duplicates / bursts | Yes — tested |
+| Read EXIF date, camera, lens, GPS; reconstruct dates from filenames | Yes — tested |
+| Edit keywords, rating, favourite, people, place, date, description | Yes — tested |
+| Write metadata to XMP sidecars (interoperable with Lightroom/digiKam) | Yes — tested |
+| Batch edit: keywords, people, place, rating, favourite, albums | Yes — tested |
+| Batch date/time correction (wrong camera clock or time zone) | **New in 1.3.0** — tested |
+| Batch rename from a pattern ({date}_{time}_{name} …) with preview | **New in 1.3.0** — tested |
+| Find missing files and reconnect a moved folder/drive | **New in 1.3.0** — tested |
+| Face recognition, naming, merging | Yes — tested |
+| Map of geotagged photos; browse by place | Yes — tested |
+| Natural-language search, works with originals offline (via previews) | Yes — preview fallback new in 1.3.0 |
+| Albums (manual) and automatic event/people albums | Yes — tested |
+| Viewer with previous/next | **New in 1.3.0** — checked in browser |
+| Share without location/camera data; ZIP export | Yes — tested |
+| Watch folder / auto-import | Yes |
+| Local-only, private, passphrase lock | Yes — tested |
+| RAW / HEIC | With optional `rawpy` / `pillow-heif` |
+| RAW+JPEG pairing (stacks), slideshow, hierarchical keywords, saved searches | Not yet |
+| Backup / sync | Out of scope — keep a separate backup |
+
+Sources consulted: digiKam feature list (digikam.org/about/features),
+Adobe "Locate missing photos" (helpx.adobe.com), Wikipedia "Image organizer",
+Mapivi features, ExpertPhotography / CyberLink / SLR Lounge 2026 roundups,
+Immich vs PhotoPrism discussions (r/selfhosted, privacyguides, empty.coffee).
+
 ## Remaining gaps (roadmap)
 
 - Non-destructive editing (crop/exposure) — out of scope; use XMP + an editor.
 - Native RAW decoding without optional packages.
 - Hierarchical keywords and saved searches ("smart collections").
+- RAW+JPEG pairing/stacking and a full-screen slideshow.
 - Multi-user / mobile sync (Immich-style) — intentionally out of scope for a
   local-only app.
 - At-rest encryption of the index — rely on BitLocker/FileVault/LUKS.

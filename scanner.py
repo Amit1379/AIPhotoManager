@@ -938,6 +938,221 @@ def check_library_health(progress_callback=None):
         session.close()
 
 
+def suggest_missing_root(missing_paths) -> str:
+    """The folder most missing files have in common — what probably moved."""
+    paths = [p for p in missing_paths if p and os.path.isabs(p)]
+    if not paths:
+        return ""
+    from collections import Counter
+    drives = Counter(os.path.splitdrive(p)[0].lower() for p in paths)
+    drive = drives.most_common(1)[0][0]
+    same = [p for p in paths if os.path.splitdrive(p)[0].lower() == drive]
+    try:
+        root = os.path.commonpath(same)
+    except ValueError:
+        return ""
+    # A file path itself is not a folder: go up one level.
+    return os.path.dirname(root) if len(same) == 1 else root
+
+
+def _norm(p: str) -> str:
+    return os.path.normcase(os.path.normpath(p))
+
+
+def relink_missing(old_root: str, new_root: str, apply: bool = False, progress_callback=None) -> dict:
+    """
+    Reconnect library items whose files were moved (Lightroom: "Find Missing Folder").
+
+    1. Same layout: <old_root>/sub/x.jpg  ->  <new_root>/sub/x.jpg
+    2. Otherwise search <new_root> recursively for a file with the same name and
+       size (and the same content hash when several candidates match).
+    Files already linked to another library item are never reused.
+    With apply=False nothing is changed — returns what would happen.
+    """
+    new_root = os.path.realpath(os.path.abspath(new_root))
+    if not os.path.isdir(new_root):
+        return {"error": f"Folder not found: {new_root}"}
+    old_root_n = _norm(old_root) if old_root else ""
+
+    session = SessionLocal()
+    try:
+        rows = session.query(Media.id, Media.filepath, Media.filename,
+                             Media.filesize_bytes, Media.content_hash).all()
+        taken = {_norm(r.filepath) for r in rows if r.filepath and os.path.exists(r.filepath)}
+        missing = [r for r in rows if not (r.filepath and os.path.exists(r.filepath))]
+        total = len(missing)
+        matches, ambiguous = {}, 0
+
+        # 1 — same relative layout
+        for r in missing:
+            fp_n = _norm(r.filepath or "")
+            if old_root_n and (fp_n == old_root_n or fp_n.startswith(old_root_n + os.sep)):
+                cand = os.path.join(new_root, os.path.relpath(r.filepath, old_root))
+                if os.path.isfile(cand) and _norm(cand) not in taken:
+                    matches[r.id] = cand
+                    taken.add(_norm(cand))
+        by_path = len(matches)
+
+        # 2 — search by name + size (+ hash)
+        rest = [r for r in missing if r.id not in matches]
+        if rest:
+            index = {}
+            n = 0
+            for dirpath, dirnames, files in os.walk(new_root):
+                dirnames[:] = [d for d in dirnames if d.lower() not in SKIP_DIR_NAMES]
+                for f in files:
+                    full = os.path.join(dirpath, f)
+                    index.setdefault(f.lower(), []).append(full)
+                    n += 1
+                    if progress_callback and n % 2000 == 0:
+                        progress_callback(0.5, f"Scanning new folder… {n:,} files")
+            for i, r in enumerate(rest):
+                if progress_callback and i % 200 == 0:
+                    progress_callback(0.5 + 0.5 * i / max(len(rest), 1), f"Matching {i + 1}/{len(rest)}…")
+                cands = [c for c in index.get((r.filename or "").lower(), []) if _norm(c) not in taken]
+                if r.filesize_bytes:
+                    cands = [c for c in cands if _safe_size(c) == r.filesize_bytes]
+                if len(cands) > 1 and r.content_hash:
+                    cands = [c for c in cands if sorter.file_sha256(c) == r.content_hash]
+                if len(cands) == 1:
+                    matches[r.id] = cands[0]
+                    taken.add(_norm(cands[0]))
+                elif len(cands) > 1:
+                    ambiguous += 1
+
+        if apply and matches:
+            for mid, path in matches.items():
+                session.query(Media).filter(Media.id == mid).update(
+                    {"filepath": path, "filename": os.path.basename(path)}, synchronize_session=False)
+            session.commit()
+            log.info("Relinked %d of %d missing items to %s", len(matches), total, new_root)
+
+        sample_ids = list(matches)[:5]
+        by_id = {r.id: r.filepath for r in missing}
+        return {
+            "missing": total, "matched": len(matches), "by_path": by_path,
+            "by_search": len(matches) - by_path, "ambiguous": ambiguous,
+            "still_missing": total - len(matches), "applied": bool(apply and matches),
+            "samples": [(by_id[i], matches[i]) for i in sample_ids],
+        }
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+def _safe_size(path):
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return None
+
+
+def shift_dates(media_ids, delta) -> int:
+    """Shift capture times by a timedelta (wrong camera clock / time zone).
+    Items without a date are left alone. Returns how many changed."""
+    session = SessionLocal()
+    try:
+        n = 0
+        for m in session.query(Media).filter(Media.id.in_(list(media_ids)), Media.date_taken.isnot(None)):
+            m.date_taken = m.date_taken + delta
+            n += 1
+        session.commit()
+        log.info("Shifted dates of %d items by %s", n, delta)
+        return n
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+RENAME_TOKENS = "{date} {time} {name} {n} {place} {camera}"
+
+
+def _render_name(template, m, n):
+    dt = m.date_taken
+    fields = {
+        "date": dt.strftime("%Y-%m-%d") if dt else "undated",
+        "time": dt.strftime("%H%M%S") if dt else "000000",
+        "name": os.path.splitext(m.filename or "")[0],
+        "n": f"{n:04d}",
+        "place": (m.location_str or "").split("_")[0] if m.location_str not in (None, "", "Unknown_Location") else "",
+        "camera": m.camera_model or "",
+    }
+    out = template
+    for k, v in fields.items():
+        out = out.replace("{" + k + "}", v)
+    out = _safe_folder_name(out).replace(" ", "_").strip("_-") or fields["name"]
+    return out[:150]
+
+
+def rename_by_template(media_ids, template: str, apply: bool = False) -> dict:
+    """
+    Rename files from a template, e.g. "{date}_{time}_{name}".
+    Tokens: {date} {time} {name} {n} {place} {camera}. The extension is kept,
+    names never overwrite existing files (a _2, _3 … suffix is added), XMP
+    sidecars are renamed alongside, and the library is updated.
+    With apply=False nothing changes — returns the planned renames.
+    """
+    if not template or not template.strip():
+        return {"error": "Enter a name pattern."}
+    session = SessionLocal()
+    try:
+        items = (session.query(Media).filter(Media.id.in_(list(media_ids)))
+                 .order_by(Media.date_taken.is_(None), Media.date_taken, Media.id).all())
+        plan, skipped, claimed = [], 0, set()
+        for i, m in enumerate(items, start=1):
+            if not (m.filepath and os.path.exists(m.filepath)):
+                skipped += 1
+                continue
+            folder, old_name = os.path.split(m.filepath)
+            ext = os.path.splitext(old_name)[1]
+            new_name = _render_name(template.strip(), m, i) + ext
+            if new_name.lower() == old_name.lower():
+                continue
+            dest = os.path.join(folder, new_name)
+            stem, counter = os.path.splitext(new_name)[0], 2
+            while os.path.exists(dest) or _norm(dest) in claimed:
+                dest = os.path.join(folder, f"{stem}_{counter}{ext}")
+                counter += 1
+            claimed.add(_norm(dest))
+            plan.append((m.id, m.filepath, dest))
+
+        renamed = failed = 0
+        if apply:
+            by_id = {m.id: m for m in items}
+            for mid, old, new in plan:
+                try:
+                    sidecars = []
+                    seen = set()
+                    for sc in _sidecars_for(old):
+                        if _norm(sc) in seen:
+                            continue
+                        seen.add(_norm(sc))
+                        new_sc = (new + ".xmp") if sc.lower().endswith(os.path.basename(old).lower() + ".xmp") \
+                            else os.path.splitext(new)[0] + os.path.splitext(sc)[1]
+                        sidecars.append((sc, new_sc))
+                    os.rename(old, new)
+                    for sc, new_sc in sidecars:
+                        if not os.path.exists(new_sc):
+                            os.rename(sc, new_sc)
+                    by_id[mid].filepath = new
+                    by_id[mid].filename = os.path.basename(new)
+                    session.commit()
+                    renamed += 1
+                except OSError as exc:
+                    session.rollback()
+                    failed += 1
+                    log.warning("Rename failed %s -> %s: %s", old, new, exc)
+            log.info("Renamed %d files (%d failed, %d unavailable)", renamed, failed, skipped)
+        return {"plan": [(os.path.basename(o), os.path.basename(n)) for _, o, n in plan],
+                "renamed": renamed, "failed": failed, "skipped": skipped}
+    finally:
+        session.close()
+
+
 def _remove_thumbs(media_ids):
     for mid in media_ids:
         try:

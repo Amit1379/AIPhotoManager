@@ -23,6 +23,26 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Face recognition and per-person folders are now separate options
   (`scan_directory(face_folders=...)`).
 
+### Added
+- **Reconnect moved files** (Tools → Library health): point to where a moved
+  folder or drive is now; files are matched by layout, or by name + size
+  (+ content hash). Preview first; nothing on disk is changed.
+- **Fix date** in bulk: shift capture times by days/hours/minutes.
+- **Rename** in bulk from a pattern (`{date}_{time}_{name}`, `{n}`, `{place}`,
+  `{camera}`) with a preview; never overwrites, renames XMP sidecars too.
+- Previous/next navigation in the photo viewer.
+- Smart search indexes the saved preview when the original is unavailable, so
+  search works for offline/moved libraries; "Index now" button in Tools.
+- UI flow tests for every page (`tests/test_app_flows.py`) and tests for the
+  new library operations (`tests/test_library_ops.py`).
+
+### Fixed
+- Library toolbar wrapped letter-by-letter in narrower windows (now two rows).
+- Changing grid page now scrolls back to the top.
+- Viewer says when the original is missing instead of silently showing a
+  low-resolution preview, and no longer claims an XMP sidecar was written.
+- Sidebar showed "Indexing 0/0" while the index was being prepared.
+
 ---
 
 ## [1.2.0] — 2026-12-21
