@@ -12,10 +12,17 @@ gatherUsageStats = false
 
 [theme]
 base = "dark"
-primaryColor = "#1a508b"
-backgroundColor = "#0e1117"
-secondaryBackgroundColor = "#1a1a2e"
-textColor = "#e0e0e0"
+primaryColor = "#6366F1"
+backgroundColor = "#0B0D12"
+secondaryBackgroundColor = "#151821"
+textColor = "#E6E8EE"
+borderColor = "#252936"
+baseRadius = "0.6rem"
+showWidgetBorder = true
+
+[theme.sidebar]
+backgroundColor = "#0F1117"
+secondaryBackgroundColor = "#1A1D27"
 
 [client]
 toolbarMode = "minimal"   # hide developer menu / Deploy button

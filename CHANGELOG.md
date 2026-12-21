@@ -5,6 +5,26 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [1.3.0] — 2026-12-21
+
+### Changed — redesigned interface
+- Sidebar navigation (Library, People, Albums, Places, Import, Insights, Tools,
+  Settings) replaces the eight tabs; only the open page is rendered, so the app
+  is faster too.
+- Library: one search bar, All/Photos/Videos/Favorites switch, filters tucked
+  into a popover with an active-filter summary and Clear, month headings, a
+  5-column grid and a details dialog that combines viewer and editor.
+- Select mode with a bulk toolbar (tag, rate, add to/remove from album, remove).
+- People, Albums and Places are card grids that open the filtered Library.
+- Import is a single form with an "Advanced options" section; duplicate review,
+  health check, safe sharing and maintenance live under Tools.
+- New dark theme, redesigned lock screen, far fewer emojis. System fonts only —
+  the UI makes no external requests.
+- Face recognition and per-person folders are now separate options
+  (`scan_directory(face_folders=...)`).
+
+---
+
 ## [1.2.0] — 2026-12-21
 
 A hardening release after benchmarking against Lightroom Classic, digiKam,

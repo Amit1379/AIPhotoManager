@@ -22,6 +22,8 @@ def clean_db():
     with database.engine.begin() as conn:
         for table in reversed(database.Base.metadata.sorted_tables):
             conn.execute(table.delete())
+    import streamlit as st
+    st.cache_data.clear()   # cached lookups must not leak between tests
     yield
 
 

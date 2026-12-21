@@ -540,7 +540,18 @@ def scan_directory(
     deep_scan=False,
     target_media_type=None,
     write_xmp=None,
+    face_folders=None,
 ):
+    """
+    Index (and optionally organise) every photo/video under source_dir.
+
+    do_faces      — run face recognition.
+    face_folders  — add a per-person folder level when organising
+                    (defaults to do_faces for backward compatibility).
+    """
+    if face_folders is None:
+        face_folders = do_faces
+    face_folders = bool(face_folders and do_faces)
     # ── Input validation ─────────────────────────────────────────────
     try:
         source_dir = validate_path(source_dir, "Source folder")
@@ -779,7 +790,7 @@ def scan_directory(
                 })
             elif dest_dir:
                 final_path = compute_destination_path(
-                    filepath, dest_dir, dt, loc_str, [], do_date, do_location, do_faces, proposed_ext
+                    filepath, dest_dir, dt, loc_str, [], do_date, do_location, False, proposed_ext
                 )
                 if final_path != filepath:
                     pending_exports.append((media_id, filepath, final_path,
@@ -843,7 +854,7 @@ def scan_directory(
                     p_ext = os.path.splitext(pf["filename"])[1] if pf["filename"] else None
                     final_path = compute_destination_path(
                         pf["filepath"], dest_dir, pf["dt"], pf["loc_str"],
-                        named, do_date, do_location, do_faces, p_ext
+                        named, do_date, do_location, face_folders, p_ext
                     )
                     if final_path != pf["filepath"]:
                         pending_exports.append((pf["media_id"], pf["filepath"], final_path,

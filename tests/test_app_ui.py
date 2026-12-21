@@ -34,8 +34,8 @@ def test_lock_screen_blocks_content():
     security.set_passphrase("Correct-Horse-9")
     at = AppTest.from_file(APP, default_timeout=120).run()
     assert not at.exception
-    assert not at.tabs, "no library content may render before authentication"
-    assert any("Unlock" in b.label for b in at.button) or at.get("form_submit_button")
+    assert not at.radio, "no library navigation may render before authentication"
+    assert any("Unlock" in b.label for b in at.button)
 
 
 def test_wrong_passphrase_stays_locked():
@@ -43,7 +43,7 @@ def test_wrong_passphrase_stays_locked():
     at = AppTest.from_file(APP, default_timeout=120).run()
     at.text_input[0].input("nope-Nope-1")
     at.button[0].click().run()
-    assert not at.tabs
+    assert not at.radio
     assert any("Incorrect" in e.value for e in at.error)
 
 
@@ -53,15 +53,73 @@ def test_correct_passphrase_unlocks():
     at.text_input[0].input("Correct-Horse-9")
     at.button[0].click().run()
     assert not at.exception
-    assert len(at.tabs) == 8
+    assert at.radio(key="nav").value == "Library"
 
 
-def test_all_tabs_render_with_data(tmp_path, make_jpeg):
+PAGES = ["Library", "People", "Albums", "Places", "Import", "Insights", "Tools", "Settings"]
+
+
+def test_every_page_renders_with_data(tmp_path, make_jpeg):
     _populate(tmp_path, make_jpeg)
     at = AppTest.from_file(APP, default_timeout=120)
     at.session_state["auth_disabled"] = True
     at.run()
     assert not at.exception, [e.value for e in at.exception]
-    assert len(at.tabs) == 8
-    md = " ".join(s.value for s in at.subheader)
-    assert "2 items found" in md
+    assert "2 items" in " ".join(m.value for m in at.markdown)
+    for page in PAGES:
+        at.radio(key="nav").set_value(page).run()
+        assert not at.exception, (page, [e.value for e in at.exception])
+
+
+def test_every_page_renders_when_empty():
+    at = AppTest.from_file(APP, default_timeout=120)
+    at.session_state["auth_disabled"] = True
+    at.run()
+    assert "Your library is empty" in " ".join(m.value for m in at.markdown)
+    for page in PAGES:
+        at.radio(key="nav").set_value(page).run()
+        assert not at.exception, (page, [e.value for e in at.exception])
+
+
+def test_filters_and_select_mode(tmp_path, make_jpeg):
+    _populate(tmp_path, make_jpeg)
+    at = AppTest.from_file(APP, default_timeout=120)
+    at.session_state["auth_disabled"] = True
+    at.run()
+    at.selectbox(key="f_camera").set_value("Z6").run()
+    assert not at.exception
+    assert "1 item" in " ".join(m.value for m in at.markdown)
+    at.toggle(key="lib_select").set_value(True).run()
+    assert not at.exception
+    assert any(k.startswith("sel_") for k in at.session_state.filtered_state)
+
+
+def test_clear_filters_and_bulk_rating(tmp_path, make_jpeg):
+    _populate(tmp_path, make_jpeg)
+    at = AppTest.from_file(APP, default_timeout=120)
+    at.session_state["auth_disabled"] = True
+    at.run()
+    at.selectbox(key="f_camera").set_value("Z6").run()
+    assert "1 item" in " ".join(m.value for m in at.markdown)
+    at.button(key="lib_clear_chips").click().run()
+    assert at.selectbox(key="f_camera").value is None
+    assert "2 items" in " ".join(m.value for m in at.markdown)
+
+    at.toggle(key="lib_select").set_value(True).run()
+    for cb in at.checkbox:
+        if str(cb.key).startswith("sel_0_"):
+            cb.check()
+    at.run()
+    assert "2 selected" in " ".join(m.value for m in at.markdown)
+    at.select_slider(key="bulk_rating").set_value(4)
+    at.button(key="bulk_rate_go").click().run()
+    assert not at.exception
+
+    import database
+    s = database.SessionLocal()
+    try:
+        assert {m.rating for m in s.query(database.Media)} == {4}
+    finally:
+        s.close()
+    assert "0 selected" not in " ".join(m.value for m in at.markdown)
+    assert not any(cb.value for cb in at.checkbox if str(cb.key).startswith("sel_"))
