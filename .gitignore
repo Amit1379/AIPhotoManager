@@ -63,3 +63,4 @@ profile_results.txt
 profile_test.py
 indent_app.py
 README_INSTALL.txt
+.security.json*
