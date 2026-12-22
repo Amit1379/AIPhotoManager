@@ -1,11 +1,9 @@
-﻿name: Build & Release
+name: Build & Release
 
-# Triggers on a version tag: git tag v1.0.0 && git push --tags
+# Legacy Python-launcher installer. Manual only: releases now ship the
+# PyInstaller build and MSIX from build/build_desktop.ps1 and build/build_msix.ps1.
 on:
-  push:
-    tags:
-      - "v*.*.*"
-  workflow_dispatch:   # allow manual trigger from GitHub UI
+  workflow_dispatch:
 
 jobs:
   build-windows:
