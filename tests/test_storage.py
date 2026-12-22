@@ -231,3 +231,16 @@ def test_reset_keeps_previews_with_its_backup(tmp_path, make_jpeg):
     assert ok, msg
     assert len(_rows()) == 3
     assert sorted(n for n in os.listdir(cache) if n.startswith("thumb_")) == thumbs
+
+
+def test_packaged_build_keeps_the_library_in_local_app_data(tmp_path):
+    import subprocess
+    import sys
+    code = ("import sys; sys.frozen = True; import config; "
+            "print(config.DATA_DIR); print(config.BUNDLED_CLIP_DIR)")
+    env = {k: v for k, v in os.environ.items() if k != "AIPM_DATA_DIR"}
+    env["LOCALAPPDATA"] = str(tmp_path)
+    out = subprocess.run([sys.executable, "-c", code], cwd=os.path.dirname(os.path.dirname(__file__)),
+                         env=env, capture_output=True, text=True, check=True).stdout.split("\n")
+    assert out[0] == os.path.join(str(tmp_path), "AIPhotoManager")
+    assert out[1].endswith(os.path.join("models", "clip"))

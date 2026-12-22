@@ -4,13 +4,20 @@ Edit here to adjust behaviour without touching business logic.
 """
 
 import os
+import sys
 
 # ── Data location ────────────────────────────────────────────────────
 # Library DB, thumbnails, credential file and logs live here. Override with
 # the AIPM_DATA_DIR environment variable (used by the test-suite and by
 # portable installs that want data outside the program folder).
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.path.abspath(os.environ.get("AIPM_DATA_DIR") or PROJECT_DIR)
+# Packaged build (PyInstaller exe / MSIX): the program folder is read-only, so
+# the library lives in the user's local app data instead.
+FROZEN = bool(getattr(sys, "frozen", False))
+RESOURCE_DIR = getattr(sys, "_MEIPASS", PROJECT_DIR)
+_DEFAULT_DATA_DIR = (os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "AIPhotoManager")
+                     if FROZEN else PROJECT_DIR)
+DATA_DIR = os.path.abspath(os.environ.get("AIPM_DATA_DIR") or _DEFAULT_DATA_DIR)
 os.makedirs(DATA_DIR, exist_ok=True)
 
 # ── Scanning & batch processing ──────────────────────────────────────
@@ -41,6 +48,8 @@ FACE_MATCH_DISTANCE = 0.35 # Max cosine distance to match a known person on re-i
 # ── Semantic search ──────────────────────────────────────────────────
 SEMANTIC_THRESHOLD = 0.22  # Min cosine similarity to include in results
 CLIP_MODEL_ID = "openai/clip-vit-base-patch32"
+# Packaged builds ship the model files so search works offline from the first start.
+BUNDLED_CLIP_DIR = os.path.join(RESOURCE_DIR, "models", "clip")
 
 # ── UI ───────────────────────────────────────────────────────────────
 PAGE_SIZE = 20

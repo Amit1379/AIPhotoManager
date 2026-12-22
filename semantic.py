@@ -6,6 +6,7 @@ is only contacted if the model has never been downloaded (first run).
 """
 
 import json
+import os
 import threading
 
 import numpy as np
@@ -14,7 +15,7 @@ from PIL import ImageOps
 from transformers import CLIPProcessor, CLIPModel
 
 from app_logger import get_logger
-from config import CLIP_MODEL_ID
+from config import BUNDLED_CLIP_DIR, CLIP_MODEL_ID
 
 log = get_logger(__name__)
 
@@ -33,7 +34,8 @@ def _open_rgb(path):
 class SemanticEngine:
     def __init__(self):
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        self.model_id = CLIP_MODEL_ID
+        self.model_id = BUNDLED_CLIP_DIR if os.path.isfile(os.path.join(BUNDLED_CLIP_DIR, "config.json")) \
+            else CLIP_MODEL_ID
         self.model = None
         self.processor = None
         self._load_lock = threading.Lock()
