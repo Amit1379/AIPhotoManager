@@ -5,7 +5,7 @@
 ;   ISCC.exe /DPROJECTDIR="C:\...\PhotoSorting" setup.iss
 ;
 ; Can also be run manually:
-;   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DPROJECTDIR="C:\AllUserData\Amit\PhotoSorting" setup.iss
+;   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DPROJECTDIR="C:\path\to\AIPhotoManager" setup.iss
 
 #ifndef PROJECTDIR
   ; Fallback: assume setup.iss lives inside <project>\build\
@@ -15,7 +15,7 @@
 #define MyAppName      "AI Photo Manager"
 #define MyAppVersion   "1.0.0"
 #define MyAppPublisher "AI Photo Manager"
-#define MyAppURL       "https://github.com/your-org/ai-photo-manager"
+#define MyAppURL       "https://github.com/Amit1379/AIPhotoManager"
 #define MyAppExeName   "launcher.exe"
 #define DistDir        PROJECTDIR + "\dist\launcher"
 #define AssetsDir      PROJECTDIR + "\assets"

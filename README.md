@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue)](https://python.org)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)](#installation)
-[![Release](https://img.shields.io/github/v/release/amit1379singh/ai-photo-manager?include_prereleases)](https://github.com/amit1379singh/ai-photo-manager/releases/latest)
+[![Release](https://img.shields.io/github/v/release/Amit1379/AIPhotoManager?include_prereleases)](https://github.com/Amit1379/AIPhotoManager/releases/latest)
 
 ---
 
@@ -53,7 +53,7 @@ reset-passphrase procedure.
 
 ## 🚀 Quick Start (Windows — recommended)
 
-1. **Download** `AiPhotoManager_Setup.exe` from the [latest release](https://github.com/amit1379singh/ai-photo-manager/releases/latest)
+1. **Download** `AiPhotoManager_Setup.exe` from the [latest release](https://github.com/Amit1379/AIPhotoManager/releases/latest)
 2. **Run** the installer — no admin rights required
 3. **Launch** from the Start Menu or Desktop shortcut
 4. On **first launch** the app downloads ML models (~1.5 GB) — this takes a few minutes once, then never again
@@ -67,12 +67,12 @@ reset-passphrase procedure.
 ## 💻 Installation
 
 ### Windows (installer)
-Download `AiPhotoManager_Setup.exe` from [Releases](https://github.com/amit1379singh/ai-photo-manager/releases/latest) and run it.
+Download `AiPhotoManager_Setup.exe` from [Releases](https://github.com/Amit1379/AIPhotoManager/releases/latest) and run it.
 
 ### macOS
 ```bash
-git clone https://github.com/amit1379singh/ai-photo-manager.git
-cd ai-photo-manager
+git clone https://github.com/Amit1379/AIPhotoManager.git
+cd AIPhotoManager
 chmod +x build/install_macos.sh
 ./build/install_macos.sh
 ```
@@ -80,8 +80,8 @@ Opens as `/Applications/AiPhotoManager.app`.
 
 ### Linux
 ```bash
-git clone https://github.com/amit1379singh/ai-photo-manager.git
-cd ai-photo-manager
+git clone https://github.com/Amit1379/AIPhotoManager.git
+cd AIPhotoManager
 chmod +x build/install_linux.sh
 ./build/install_linux.sh
 ```
@@ -89,8 +89,8 @@ Adds to your app launcher as **AI Photo Manager**. Also available on PATH as `Ai
 
 ### Developer / manual setup
 ```bash
-git clone https://github.com/amit1379singh/ai-photo-manager.git
-cd ai-photo-manager
+git clone https://github.com/Amit1379/AIPhotoManager.git
+cd AIPhotoManager
 python -m venv venv
 
 # Windows
@@ -180,7 +180,7 @@ and logs live in the program folder. Set `AIPM_DATA_DIR` to keep them elsewhere.
 ## 🏗️ Architecture
 
 ```
-ai-photo-manager/
+AIPhotoManager/
 ├── app.py            # Streamlit UI (7 tabs)
 ├── scanner.py        # Import, sort, dedup, smart albums, health checks
 ├── extractors.py     # EXIF, GPS, face embeddings (FaceNet), magic-byte detection

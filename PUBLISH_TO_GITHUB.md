@@ -22,7 +22,7 @@ is a single `git tag + push`.
 
 ### Step 2 — Initialise git and push
 
-Open a terminal in `C:\AllUserData\Amit\PhotoSorting\` and run:
+Open a terminal in the project folder and run:
 
 ```bat
 git init
@@ -33,7 +33,7 @@ git remote add origin https://github.com/YOUR-USERNAME/ai-photo-manager.git
 git push -u origin main
 ```
 
-> Replace `YOUR-USERNAME` with your GitHub username (e.g. `amit1379singh`).
+> Replace `YOUR-USERNAME` with your GitHub username.
 
 ### Step 3 — Tag and release v1.0.0
 
@@ -84,7 +84,7 @@ After pushing, update the two badge URLs in `README.md` to use your actual usern
 [![Release](https://img.shields.io/github/v/release/YOUR-USERNAME/ai-photo-manager...
 ```
 
-Replace `amit1379singh` with your GitHub username.
+Replace `YOUR-USERNAME` with your GitHub username.
 
 ---
 
