@@ -266,26 +266,39 @@ Contributions are welcome! Please:
 
 ## 🐛 Troubleshooting
 
-**"Python 3.10+ not found"**  
-Install Python from [python.org](https://python.org/downloads). On Windows tick *"Add Python to PATH"* during install.
+**"Windows protected your PC" when starting `AIPhotoManager.exe`**  
+The exe in the zip isn't code-signed, so SmartScreen may warn about it. Click **More info → Run anyway**.
+You can check the download against `SHA256SUMS.txt` with `Get-FileHash .\AIPhotoManager-1.5.1-win-x64.zip`.
 
-**First launch is very slow**  
-Normal — downloading ~1.5 GB of ML model weights. Happens once only. Check `pip_install.log` next to `launcher.exe` for progress.
+**The MSIX won't install ("publisher certificate could not be verified", 0x800B0109)**  
+Trust `AIPhotoManager-test.cer` first: see [Windows installation](#windows). Or use the zip, which needs no certificate.
 
-**"Port 8501 is already in use"**  
-Another Streamlit app is running. Close it, or change the port in `.streamlit/config.toml`.
+**Nothing happens when I start it a second time**  
+Only one copy runs at a time. Starting it again opens the running copy in your browser. To stop it, close the small
+AI Photo Manager window.
+
+**The browser didn't open**  
+The control window shows the address once the app is ready: click **Open in browser**. The app uses port 8501, or
+the next free port if 8501 is busy.
+
+**Forgot the passphrase**  
+It can't be recovered. Close the app, delete `.security.json` from the data folder (see below), and start the app
+again to choose a new one. Your photos and library are not affected. See [SECURITY.md](SECURITY.md).
 
 **App opens but photos don't import**  
 Check the path contains photos with `.jpg`, `.png`, `.heic`, `.mp4` etc. See supported formats in `config.py → PHOTO_EXTENSIONS`.
 
 **Face recognition finds no faces**  
-FaceNet model downloads on first use (~90 MB). Requires a clear, front-facing face at reasonable resolution.
+Run **Find faces** from the People tab. Detection needs a clear, front-facing face at a reasonable resolution.
+(When running from source, the FaceNet model downloads on first use, ~90 MB.)
 
-**Full logs**  
-- `pip_install.log` — dependency install output  
-- `streamlit.log` — app server output  
-- `aiphotomgr.log` — app runtime log  
-All files sit next to `launcher.exe` in the install folder.
+**Logs and data folder**  
+For the exe and MSIX, everything is in `%LOCALAPPDATA%\AIPhotoManager` (paste that into Explorer's address bar):
+- `aiphotomgr.log`: app runtime log
+- `server.log`: app server output
+- `launcher.log`: only written if the control window itself crashes
+
+When running from source, the same files are in the project folder (or `AIPM_DATA_DIR`).
 
 ---
 
