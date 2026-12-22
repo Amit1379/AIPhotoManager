@@ -187,16 +187,21 @@ def _progress():
     return bar, txt, upd
 
 
+def _page_script(js: str):
+    """Run a snippet in a hidden same-origin frame; it reaches the page through
+    window.parent. (st.iframe replaces the deprecated components.v1.html.)"""
+    st.iframe(f"<script>{js}</script>", height=1)
+
+
 def _scroll_to_top():
     """Scroll the page back to the top (after changing grid page)."""
-    import streamlit.components.v1 as components
-    components.html("""<script>
+    _page_script("""
       const d = window.parent.document;
       for (const sel of ['[data-testid="stMain"]', '[data-testid="stAppViewContainer"]', 'section.main']) {
         const el = d.querySelector(sel); if (el) el.scrollTo({top: 0});
       }
       window.parent.scrollTo({top: 0});
-    </script>""", height=0)
+    """)
 
 
 _SHORTCUTS_JS = r"""
@@ -234,8 +239,7 @@ def _keyboard_shortcuts():
     The code is installed into the page itself: Streamlit replaces component
     frames on every rerun, and the browser stops running listeners that
     belong to a removed frame."""
-    import streamlit.components.v1 as components
-    components.html("""<script>
+    _page_script("""
       const w = window.parent, d = w.document;
       if (!d.getElementById('aipm-shortcuts')) {
         const sc = d.createElement('script');
@@ -244,7 +248,7 @@ def _keyboard_shortcuts():
         d.head.appendChild(sc);
       }
       setTimeout(() => w.__aipmWatchMore && w.__aipmWatchMore(), 300);
-    </script>""", height=0)
+    """)
 
 
 def _invalidate():

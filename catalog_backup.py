@@ -99,10 +99,11 @@ def list_backups() -> list:
             when = datetime.strptime(m.group(1), "%Y%m%d-%H%M%S")
             out.append({"path": path, "name": name, "when": when,
                         "reason": (m.group(2) or "manual").replace("-", " "),
-                        "size": os.path.getsize(path)})
+                        "size": os.path.getsize(path), "_mtime": os.path.getmtime(path)})
         except (ValueError, OSError):
             continue
-    return sorted(out, key=lambda b: (b["when"], b["name"]), reverse=True)
+    # Names only have one-second resolution: the file time orders backups made in the same second.
+    return sorted(out, key=lambda b: (b["when"], b["_mtime"]), reverse=True)
 
 
 def _prune():
