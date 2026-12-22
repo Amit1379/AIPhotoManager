@@ -53,21 +53,35 @@ reset-passphrase procedure.
 
 ## 🚀 Quick Start (Windows — recommended)
 
-1. **Download** `AiPhotoManager_Setup.exe` from the [latest release](https://github.com/Amit1379/AIPhotoManager/releases/latest)
-2. **Run** the installer — no admin rights required
-3. **Launch** from the Start Menu or Desktop shortcut
-4. On **first launch** the app downloads ML models (~1.5 GB) — this takes a few minutes once, then never again
-5. Your browser opens automatically at `http://localhost:8501`
+1. **Download** [AIPhotoManager-1.5.1-win-x64.zip](https://github.com/Amit1379/AIPhotoManager/releases/download/v1.5.1/AIPhotoManager-1.5.1-win-x64.zip) (816 MB) from the [v1.5.1 release](https://github.com/Amit1379/AIPhotoManager/releases/tag/v1.5.1)
+2. **Unzip** it anywhere and run `AIPhotoManager\AIPhotoManager.exe` — keep the whole folder together
+3. Your browser opens automatically at `http://localhost:8501`; closing the small control window stops the app
 
-> **Requires Python 3.10+** installed on your machine.  
-> Download from [python.org](https://python.org/downloads) if not already installed.
+No Python and no downloads needed — the AI models are bundled, so it works offline from the first launch.
+Windows 10 (2004) or later, x64.
 
 ---
 
 ## 💻 Installation
 
-### Windows (installer)
-Download `AiPhotoManager_Setup.exe` from [Releases](https://github.com/Amit1379/AIPhotoManager/releases/latest) and run it.
+### Windows
+
+| Download | |
+|---|---|
+| [AIPhotoManager-1.5.1-win-x64.zip](https://github.com/Amit1379/AIPhotoManager/releases/download/v1.5.1/AIPhotoManager-1.5.1-win-x64.zip) | Portable — unzip and run `AIPhotoManager.exe` |
+| [AIPhotoManager-1.5.1.0.msix](https://github.com/Amit1379/AIPhotoManager/releases/download/v1.5.1/AIPhotoManager-1.5.1.0.msix) | Installer with a Start-menu entry and clean uninstall |
+| [AIPhotoManager-test.cer](https://github.com/Amit1379/AIPhotoManager/releases/download/v1.5.1/AIPhotoManager-test.cer) | Certificate the MSIX is signed with |
+| [SHA256SUMS.txt](https://github.com/Amit1379/AIPhotoManager/releases/download/v1.5.1/SHA256SUMS.txt) | Checksums |
+
+The MSIX is signed with a **self-signed test certificate**, so Windows only installs it after you trust
+that certificate (use the zip if you'd rather not). In an administrator PowerShell:
+
+```powershell
+Import-Certificate -FilePath .\AIPhotoManager-test.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople
+Add-AppxPackage .\AIPhotoManager-1.5.1.0.msix
+```
+
+Uninstall from Settings → Apps. Your library is kept.
 
 ### macOS
 ```bash
@@ -172,8 +186,9 @@ venv\Scripts\python -m pytest
 Tests use a temporary data folder (`AIPM_DATA_DIR`) and never touch your library.
 
 ### Data location
-By default the library (`library.db`), thumbnails (`.cache/`), the lock file
-and logs live in the program folder. Set `AIPM_DATA_DIR` to keep them elsewhere.
+The Windows exe and MSIX keep the library (`library.db`), thumbnails (`.cache/`), backups,
+the lock file and logs in `%LOCALAPPDATA%\AIPhotoManager`; it survives uninstall and upgrades.
+When run from source they live in the program folder. Set `AIPM_DATA_DIR` to keep them elsewhere.
 
 ---
 
@@ -203,7 +218,19 @@ AIPhotoManager/
 
 ---
 
-## 🔨 Building from Source (Windows installer)
+## 🔨 Building from Source (Windows exe and MSIX)
+
+From the project folder, with the dev venv set up and the app run once from source (so the
+CLIP and FaceNet models are in your local cache):
+
+```powershell
+.\build\build_desktop.ps1                                   # -> dist\AIPhotoManager\AIPhotoManager.exe
+.\build\build_msix.ps1 -Publisher "CN=..." -CertThumbprint <thumbprint>   # -> dist\AIPhotoManager-<version>.msix
+```
+
+`-Publisher` must match the signing certificate's subject. Requires PyInstaller and the Windows 10/11 SDK.
+
+### Legacy Python-launcher installer
 
 Requirements on the build machine:
 - Python 3.10+ on PATH with all deps installed (see Developer setup above)
